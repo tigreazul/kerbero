@@ -1,0 +1,259 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import type { Project } from '@shared/types'
+import { errText, rpc } from '../lib/api'
+import { useCatalog } from '../lib/queries'
+import { useStore } from '../lib/store'
+import { Button, Segmented } from './ui'
+
+type Mode = 'raiz' | 'proyecto' | 'clonar' | 'nuevo'
+const NEW = '__nuevo__'
+
+const HELP: Record<Mode, string> = {
+  raiz: 'Se escanea completa: cada subcarpeta es un grupo y dentro se detectan los proyectos. Solo lectura.',
+  proyecto: 'Agrega una sola carpeta que ya existe, aunque esté fuera de tus carpetas de proyectos.',
+  clonar: 'Ejecuta git clone en la carpeta destino. Usa tus credenciales de git ya configuradas (SSH o llavero).',
+  nuevo: 'Crea una carpeta vacía y la agrega a Kerbero.'
+}
+
+const field =
+  'min-w-0 flex-1 rounded-[9px] border border-line-strong px-3 py-[9px] text-[13px] outline-none placeholder:text-muted focus:border-focus'
+const label = 'mb-[7px] block text-[12.5px] font-medium text-muted'
+
+/** "git@host:org/repo.git" o "https://host/org/repo" → "repo" */
+const repoName = (url: string): string =>
+  url.trim().replace(/[/\\]+$/, '').replace(/\.git$/, '').split(/[/:]/).pop() ?? ''
+
+export default function AddDialog() {
+  const qc = useQueryClient()
+  const { data } = useCatalog()
+  const { set, select, toast } = useStore()
+  const groups = data?.groups ?? []
+  const [mode, setMode] = useState<Mode>(groups.length ? 'proyecto' : 'raiz')
+  const [path, setPath] = useState('')
+  const [url, setUrl] = useState('')
+  const [name, setName] = useState('')
+  const [nameEdited, setNameEdited] = useState(false)
+  const [parent, setParent] = useState('')
+  const [parentEdited, setParentEdited] = useState(false)
+  const [gitInit, setGitInit] = useState(true)
+  const [group, setGroup] = useState(groups[0]?.name ?? NEW)
+  const [newGroup, setNewGroup] = useState('')
+  const close = (): void => set({ adding: false })
+  const groupName = (group === NEW ? newGroup : group).trim()
+  const makes = mode === 'clonar' || mode === 'nuevo'
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Destino sugerido: la carpeta del grupo bajo una de las raíces, salvo que el usuario elija otra.
+  useEffect(() => {
+    if (!makes || parentEdited || !groupName) return
+    let live = true
+    void rpc<string | null>('projects.suggestDir', { group: groupName })
+      .then((dir) => live && dir && setParent(dir))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [makes, groupName, parentEdited])
+
+  useEffect(() => {
+    if (mode === 'clonar' && !nameEdited) setName(repoName(url))
+  }, [url, mode, nameEdited])
+
+  const add = useMutation({
+    mutationFn: async () => {
+      if (mode === 'raiz') {
+        const r = await rpc<{ scanned: number }>('roots.add', { path: path.trim() })
+        return { text: `${r.scanned} proyectos encontrados`, id: null as number | null }
+      }
+      const p =
+        mode === 'proyecto'
+          ? await rpc<Project>('projects.add', { path: path.trim(), group: groupName })
+          : mode === 'clonar'
+            ? await rpc<Project>('projects.clone', { url: url.trim(), parent, name, group: groupName })
+            : await rpc<Project>('projects.create', { parent, name, group: groupName, gitInit })
+      return { text: mode === 'clonar' ? `${p.name} clonado` : `${p.name} agregado`, id: p.id }
+    },
+    onSuccess: async (r) => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ['catalog'] }), qc.invalidateQueries({ queryKey: ['roots'] })])
+      toast(r.text)
+      if (r.id != null) select(r.id, 'info')
+      close()
+    },
+    onError: (e) => toast(errText(e), 'error')
+  })
+
+  const pick = async (apply: (p: string) => void): Promise<void> => {
+    const p = await window.kerbero.pickFolder()
+    if (p) apply(p)
+  }
+
+  const ready =
+    mode === 'raiz'
+      ? path.trim().startsWith('/')
+      : !!groupName &&
+        (mode === 'proyecto'
+          ? path.trim().startsWith('/')
+          : parent.trim().startsWith('/') && !!name.trim() && (mode === 'nuevo' || !!url.trim()))
+
+  const busyLabel = mode === 'clonar' ? 'Clonando…' : mode === 'raiz' ? 'Escaneando…' : 'Agregando…'
+
+  return (
+    <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(20,24,30,.32)] p-5" onMouseDown={close}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Agregar proyecto"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="flex w-full max-w-[540px] flex-col gap-4 rounded-2xl bg-card p-[22px] shadow-[0_30px_80px_-20px_rgba(20,24,30,.5)]"
+      >
+        <div className="text-[17px] font-semibold tracking-tight">Agregar proyecto</div>
+        <Segmented
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'proyecto', label: 'Carpeta existente' },
+            { value: 'clonar', label: 'Clonar repo' },
+            { value: 'nuevo', label: 'Proyecto nuevo' },
+            { value: 'raiz', label: 'Carpeta raíz' }
+          ]}
+        />
+        <p className="m-0 text-[12.5px] leading-relaxed text-sub">{HELP[mode]}</p>
+
+        {mode === 'clonar' && (
+          <div>
+            <label htmlFor="add-url" className={label}>
+              URL del repositorio
+            </label>
+            <input
+              id="add-url"
+              autoFocus
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="git@github.com:usuario/repo.git"
+              className={`${field} w-full font-mono`}
+            />
+          </div>
+        )}
+
+        {!makes && (
+          <div>
+            <label htmlFor="add-src" className={label}>
+              Ruta de la carpeta
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="add-src"
+                autoFocus
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                placeholder="/Volumes/ZKATED/PROYECTOS"
+                className={`${field} font-mono`}
+              />
+              <Button onClick={() => void pick(setPath)}>Elegir…</Button>
+            </div>
+          </div>
+        )}
+
+        {mode !== 'raiz' && (
+          <div>
+            <label htmlFor="add-group" className={label}>
+              Grupo
+            </label>
+            <div className="flex gap-2">
+              <select id="add-group" value={group} onChange={(e) => setGroup(e.target.value)} className={`${field} bg-card`}>
+                {groups.map((g) => (
+                  <option key={g.name}>{g.name}</option>
+                ))}
+                <option value={NEW}>Nuevo grupo…</option>
+              </select>
+              {group === NEW && (
+                <input
+                  aria-label="Nombre del nuevo grupo"
+                  value={newGroup}
+                  onChange={(e) => setNewGroup(e.target.value)}
+                  placeholder="Nombre del grupo"
+                  className={field}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {makes && (
+          <>
+            <div>
+              <label htmlFor="add-name" className={label}>
+                Nombre de la carpeta
+              </label>
+              <input
+                id="add-name"
+                autoFocus={mode === 'nuevo'}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  setNameEdited(true)
+                }}
+                placeholder="mi-proyecto"
+                className={`${field} w-full font-mono`}
+              />
+            </div>
+            <div>
+              <label htmlFor="add-parent" className={label}>
+                Crear dentro de
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="add-parent"
+                  value={parent}
+                  onChange={(e) => {
+                    setParent(e.target.value)
+                    setParentEdited(true)
+                  }}
+                  placeholder="/Volumes/ZKATED/PROYECTOS/PERSONAL"
+                  className={`${field} font-mono`}
+                />
+                <Button
+                  onClick={() =>
+                    void pick((p) => {
+                      setParent(p)
+                      setParentEdited(true)
+                    })
+                  }
+                >
+                  Elegir…
+                </Button>
+              </div>
+              {parent && name.trim() && (
+                <div className="selectable mt-1.5 truncate font-mono text-[11.5px] text-muted">
+                  → {parent.replace(/\/+$/, '')}/{name.trim()}
+                </div>
+              )}
+            </div>
+            {mode === 'nuevo' && (
+              <label className="flex items-center gap-2 text-[13px]">
+                <input type="checkbox" checked={gitInit} onChange={(e) => setGitInit(e.target.checked)} className="accent-ink" />
+                Inicializar repositorio git
+              </label>
+            )}
+          </>
+        )}
+
+        <div className="mt-1 flex justify-end gap-2">
+          <Button onClick={close}>Cancelar</Button>
+          <Button variant="primary" disabled={!ready || add.isPending} onClick={() => add.mutate()}>
+            {add.isPending ? busyLabel : mode === 'clonar' ? 'Clonar' : mode === 'nuevo' ? 'Crear' : 'Agregar'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}

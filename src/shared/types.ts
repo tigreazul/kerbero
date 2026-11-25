@@ -1,0 +1,140 @@
+export type ProjectStatus = 'activo' | 'pausado' | 'archivado'
+
+export interface Project {
+  id: number
+  path: string
+  name: string
+  relPath: string
+  groupName: string
+  tech: string
+  description: string | null
+  hasGit: boolean
+  branch: string | null
+  dirtyCount: number
+  lastCommitAt: number | null
+  lastCommitMsg: string | null
+  modifiedAt: number | null
+  status: ProjectStatus
+  pinned: boolean
+  notes: string
+  missing: boolean
+}
+
+export interface Group {
+  name: string
+  color: string
+}
+
+export interface Root {
+  id: number
+  path: string
+}
+
+export interface FileChange {
+  path: string
+  origPath: string | null
+  kind: 'M' | 'A' | 'D' | 'R' | '?' | 'U'
+  add: number | null
+  del: number | null
+}
+
+export interface GitStatus {
+  branch: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  hasCommits: boolean
+  files: FileChange[]
+}
+
+export interface Commit {
+  hash: string
+  short: string
+  subject: string
+  author: string
+  at: number
+}
+
+export interface Provider {
+  id: 'claude' | 'codex' | 'ollama'
+  name: string
+  command: string
+  available: boolean
+  models: string[]
+}
+
+export interface SkillResource {
+  name: string
+  description: string
+  scope: string
+  enabled: boolean
+}
+
+export interface McpResource {
+  name: string
+  kind: string
+  scope: string
+  enabled: boolean
+  /** false si el nombre tiene caracteres que no se pueden pasar a la CLI. */
+  usable: boolean
+}
+
+export interface Resources {
+  skills: SkillResource[]
+  mcp: McpResource[]
+  instructions: string[]
+}
+
+export interface AgentSession {
+  id: number
+  projectId: number
+  title: string
+  canEdit: boolean
+  updatedAt: number
+}
+
+export interface AgentTool {
+  id: string
+  failed: boolean
+  name: string
+  detail: string
+}
+
+export interface AgentMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  tools: AgentTool[]
+  status: 'running' | 'done' | 'error' | 'stopped'
+  error: string | null
+  createdAt: number
+}
+
+export interface AppInfo {
+  version: string
+  git: string | null
+  providers: Provider[]
+}
+
+export interface EngineEvent {
+  method: string
+  params: any
+}
+
+export interface ConfirmOptions {
+  message: string
+  detail?: string
+  confirmLabel: string
+  danger?: boolean
+}
+
+export interface KerberoApi {
+  rpc(method: string, params?: unknown): Promise<{ ok: true; result: any } | { ok: false; error: string }>
+  onEvent(cb: (e: EngineEvent) => void): () => void
+  pickFolder(): Promise<string | null>
+  reveal(path: string): Promise<void>
+  openPath(path: string): Promise<void>
+  openInEditor(path: string): Promise<string | null>
+  confirm(opts: ConfirmOptions): Promise<boolean>
+  setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>
+}

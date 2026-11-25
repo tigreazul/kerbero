@@ -1,0 +1,20 @@
+appId: pe.kerbero.desktop
+productName: Kerbero
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - package.json
+extraResources:
+  - from: engine/target/release/kerbero-engine
+    to: bin/kerbero-engine
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dir
+    - dmg
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+npmRebuild: false

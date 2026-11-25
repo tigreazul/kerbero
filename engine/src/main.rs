@@ -1,0 +1,354 @@
+//! Kerbero Core Engine: JSON-RPC 2.0 (una línea por mensaje) sobre stdio.
+
+mod agent;
+mod ai;
+mod db;
+mod git;
+mod pty;
+mod resources;
+mod scanner;
+
+use anyhow::{anyhow, bail, Result};
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+pub struct Ctx {
+    pub pool: SqlitePool,
+    pub out: mpsc::UnboundedSender<String>,
+    pub ptys: pty::PtyManager,
+    pub agents: agent::AgentManager,
+    /// Carpeta de datos de la app (junto a la base de datos).
+    pub data_dir: PathBuf,
+}
+
+impl Ctx {
+    /// Notificación JSON-RPC (sin id) hacia el host.
+    pub fn emit(&self, method: &str, params: Value) {
+        let _ = self
+            .out
+            .send(json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string());
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn p_str(p: &Value, k: &str) -> Result<String> {
+    p.get(k)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("falta el parámetro '{k}'"))
+}
+
+fn p_i64(p: &Value, k: &str) -> Result<i64> {
+    p.get(k)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| anyhow!("falta el parámetro '{k}'"))
+}
+
+fn p_strs(p: &Value, k: &str) -> Vec<String> {
+    p.get(k)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut db_path: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--db" {
+            db_path = args.next().map(PathBuf::from);
+        }
+    }
+    let db_path = db_path.ok_or_else(|| anyhow!("uso: kerbero-engine --db <ruta.sqlite>"))?;
+    let pool = db::open(&db_path).await?;
+    let data_dir = db_path.parent().map(PathBuf::from).unwrap_or_default();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        let mut so = tokio::io::stdout();
+        while let Some(line) = rx.recv().await {
+            if so.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = so.write_all(b"\n").await;
+            let _ = so.flush().await;
+        }
+    });
+
+    let ctx = Arc::new(Ctx { pool, out: tx, ptys: pty::PtyManager::default(), agents: agent::AgentManager::default(), data_dir });
+    agent::recover(&ctx).await?;
+    ctx.emit("engine.ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
+
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            let req: Value = match serde_json::from_str(&line) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = ctx.out.send(
+                        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":e.to_string()}})
+                            .to_string(),
+                    );
+                    return;
+                }
+            };
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let res = dispatch(&ctx, &method, params).await;
+            if id.is_null() {
+                return;
+            }
+            let msg = match res {
+                Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
+                Err(e) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":format!("{e:#}")}}),
+            };
+            let _ = ctx.out.send(msg.to_string());
+        });
+    }
+
+    // stdin cerrado: el host terminó.
+    ctx.ptys.kill_all();
+    ctx.agents.kill_all();
+    agent::sweep_run_dir(&ctx);
+    drop(ctx);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), writer).await;
+    Ok(())
+}
+
+async fn project_path(ctx: &Ctx, p: &Value) -> Result<(i64, String)> {
+    let id = p_i64(p, "projectId")?;
+    let path = db::project_path(&ctx.pool, id).await?;
+    if !std::path::Path::new(&path).is_dir() {
+        bail!("la carpeta no está disponible: {path}");
+    }
+    Ok((id, path))
+}
+
+/// Tras una operación git, refresca el resumen guardado del proyecto.
+async fn refresh(ctx: &Ctx, id: i64, path: &str) -> Result<Value> {
+    let s = git::summary(path).await;
+    db::save_git_summary(&ctx.pool, id, &s).await?;
+    Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
+}
+
+async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
+    match method {
+        "app.info" => Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "git": git::version().await,
+            "providers": ai::providers().await,
+        })),
+
+        // ── Carpetas raíz ───────────────────────────────────────────
+        "roots.list" => Ok(serde_json::to_value(db::roots(&ctx.pool).await?)?),
+        "roots.add" => {
+            let path = p_str(&p, "path")?;
+            if !std::path::Path::new(&path).is_dir() {
+                bail!("no es una carpeta: {path}");
+            }
+            db::add_root(&ctx.pool, path.trim_end_matches('/')).await?;
+            scanner::scan_all(ctx).await
+        }
+        "roots.remove" => {
+            db::remove_root(&ctx.pool, p_i64(&p, "id")?).await?;
+            Ok(json!(true))
+        }
+
+        // ── Proyectos ───────────────────────────────────────────────
+        "projects.list" => Ok(json!({
+            "projects": db::projects(&ctx.pool).await?,
+            "groups": db::groups(&ctx.pool).await?,
+        })),
+        "projects.scan" => scanner::scan_all(ctx).await,
+        "projects.search" => Ok(json!(db::search(&ctx.pool, &p_str(&p, "q")?).await?)),
+        "projects.add" => {
+            let path = p_str(&p, "path")?;
+            let group = p_str(&p, "group")?;
+            let id = scanner::add_single(ctx, path.trim_end_matches('/'), group.trim()).await?;
+            Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
+        }
+        "projects.suggestDir" => Ok(json!(scanner::suggest_dir(ctx, p_str(&p, "group")?.trim()).await?)),
+        "projects.clone" => {
+            let group = p_str(&p, "group")?;
+            if group.trim().is_empty() {
+                bail!("indica un grupo");
+            }
+            let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
+            let dest = dest.to_string_lossy().into_owned();
+            git::clone(p_str(&p, "url")?.trim(), &dest).await?;
+            let id = scanner::add_single(ctx, &dest, group.trim()).await?;
+            Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
+        }
+        "projects.create" => {
+            let group = p_str(&p, "group")?;
+            if group.trim().is_empty() {
+                bail!("indica un grupo");
+            }
+            let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
+            std::fs::create_dir_all(&dest)?;
+            let dest = dest.to_string_lossy().into_owned();
+            if p.get("gitInit").and_then(Value::as_bool).unwrap_or(false) {
+                git::init(&dest).await?;
+            }
+            let id = scanner::add_single(ctx, &dest, group.trim()).await?;
+            Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
+        }
+        "projects.update" => {
+            let id = p_i64(&p, "id")?;
+            db::update_project(&ctx.pool, id, &p).await?;
+            Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
+        }
+        "projects.refresh" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            refresh(ctx, id, &path).await
+        }
+        "projects.resources" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            resources::view(ctx, id, &path).await
+        }
+        "projects.setResource" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let on = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            resources::set(ctx, id, &path, &p_str(&p, "kind")?, &p_str(&p, "name")?, on).await?;
+            resources::view(ctx, id, &path).await
+        }
+        "projects.readme" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(scanner::find_readme(std::path::Path::new(&path))))
+        }
+
+        // ── Git ─────────────────────────────────────────────────────
+        "git.status" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::status(&path).await?)?)
+        }
+        "git.log" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let limit = p.get("limit").and_then(Value::as_i64).unwrap_or(30);
+            Ok(serde_json::to_value(git::log(&path, limit).await?)?)
+        }
+        "git.diff" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::diff(&path, &p_strs(&p, "files"), 200_000).await?))
+        }
+        "git.commit" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let files = p_strs(&p, "files");
+            let message = p_str(&p, "message")?;
+            let push = p.get("push").and_then(Value::as_bool).unwrap_or(false);
+            let out = git::commit(&path, &files, &message, push).await;
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.push" | "git.pull" | "git.init" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = match method {
+                "git.push" => git::push(&path).await,
+                "git.pull" => git::pull(&path).await,
+                _ => git::init(&path).await,
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.branches" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::branches(&path).await?))
+        }
+        "git.switch" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = git::switch(&path, &p_str(&p, "branch")?).await;
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.discard" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = git::discard(&path, &p_strs(&p, "files")).await;
+            let project = refresh(ctx, id, &path).await?;
+            out?;
+            Ok(json!({ "project": project }))
+        }
+
+        // ── IA ──────────────────────────────────────────────────────
+        "ai.providers" => Ok(json!(ai::providers().await)),
+        "ai.commitMessage" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let provider = p_str(&p, "provider")?;
+            let model = p.get("model").and_then(Value::as_str).map(str::to_string);
+            let diff = git::diff(&path, &p_strs(&p, "files"), 60_000).await?;
+            if diff.trim().is_empty() {
+                bail!("no hay cambios seleccionados");
+            }
+            Ok(json!(ai::commit_message(&provider, model.as_deref(), &diff).await?))
+        }
+
+        // ── Agente ──────────────────────────────────────────────────
+        "agent.sessions" => agent::sessions(ctx).await,
+        "agent.messages" => agent::messages(ctx, p_i64(&p, "sessionId")?).await,
+        "agent.send" => {
+            let (project_id, path) = project_path(ctx, &p).await?;
+            agent::send(
+                ctx,
+                agent::SendArgs {
+                    project_id,
+                    path,
+                    session: p.get("sessionId").and_then(Value::as_i64),
+                    text: p_str(&p, "text")?,
+                    can_edit: p.get("canEdit").and_then(Value::as_bool).unwrap_or(false),
+                    model: p.get("model").and_then(Value::as_str).map(str::to_string),
+                },
+            )
+            .await
+        }
+        "agent.stop" => {
+            ctx.agents.stop(p_i64(&p, "sessionId")?);
+            Ok(Value::Null)
+        }
+        "agent.deleteSession" => {
+            agent::delete_session(ctx, p_i64(&p, "sessionId")?).await?;
+            Ok(Value::Null)
+        }
+
+        // ── Terminal ────────────────────────────────────────────────
+        "pty.spawn" => {
+            let cwd = match p.get("projectId").and_then(Value::as_i64) {
+                Some(_) => project_path(ctx, &p).await?.1,
+                None => std::env::var("HOME").unwrap_or_else(|_| "/".into()),
+            };
+            let cols = p.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
+            let rows = p.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
+            Ok(json!(ctx.ptys.spawn(ctx.clone(), &cwd, cols, rows)?))
+        }
+        "pty.write" => {
+            ctx.ptys.write(&p_str(&p, "id")?, p_str(&p, "data")?.as_bytes())?;
+            Ok(Value::Null)
+        }
+        "pty.resize" => {
+            let cols = p_i64(&p, "cols")? as u16;
+            let rows = p_i64(&p, "rows")? as u16;
+            ctx.ptys.resize(&p_str(&p, "id")?, cols, rows)?;
+            Ok(Value::Null)
+        }
+        "pty.kill" => {
+            ctx.ptys.kill(&p_str(&p, "id")?);
+            Ok(Value::Null)
+        }
+
+        _ => bail!("método desconocido: {method}"),
+    }
+}

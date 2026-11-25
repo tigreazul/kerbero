@@ -1,0 +1,180 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@xterm/xterm/css/xterm.css';
+
+@theme {
+  --font-sans: 'Inter Variable', -apple-system, 'Helvetica Neue', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, Menlo, monospace;
+
+  --color-ink: #1c1f24;
+  --color-ink-2: #3a414c;
+  --color-sub: #4b5360;
+  --color-muted: #636b78;
+  --color-line: #e3e6ea;
+  --color-line-soft: #eceef1;
+  --color-line-strong: #d5d9df;
+  --color-panel: #f3f4f6;
+  --color-hover: #e6e8ec;
+  --color-sel: #e1e4e9;
+  --color-seg: #eef0f3;
+  --color-warn: #d98a0b;
+  --color-warn-ink: #8a5a06;
+  --color-ok: #15803d;
+  --color-danger: #b42318;
+  --color-term: #15181d;
+
+  --color-surface: #ffffff;
+  --color-sidebar: #fafbfc;
+  --color-card: #ffffff;
+  --color-raised: #ffffff;
+  --color-field: #dfe2e7;
+  --color-dash: #c3c8d0;
+  --color-focus: #9aa2ad;
+  --color-sel-soft: #e9ebee;
+  --color-code: #fafbfc;
+  --color-primary: #1c1f24;
+  --color-primary-hover: #000000;
+  --color-primary-ink: #ffffff;
+  --color-link: #2563eb;
+  --color-danger-bg: #fdf3f2;
+  --color-danger-line: #f1c9c4;
+  --color-ok-bg: #f1f8f3;
+  --color-ok-line: #cfe6d6;
+  --color-thumb: #cfd3d9;
+}
+
+:root {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --color-ink: #e9edf2;
+  --color-ink-2: #c2ccd6;
+  --color-sub: #a3aebb;
+  --color-muted: #8591a0;
+  --color-line: #232a34;
+  --color-line-soft: #1b222c;
+  --color-line-strong: #2f3846;
+  --color-panel: #0a0d11;
+  --color-hover: #1b2129;
+  --color-sel: #252d38;
+  --color-seg: #171c23;
+  --color-warn: #f0b83e;
+  --color-warn-ink: #f0b83e;
+  --color-ok: #7ee0a1;
+  --color-danger: #f58a8f;
+
+  --color-surface: #0f1318;
+  --color-sidebar: #0c1014;
+  --color-card: #161b22;
+  --color-raised: #2f3846;
+  --color-field: #2b3340;
+  --color-dash: #3a4658;
+  --color-focus: #5c6672;
+  --color-sel-soft: #1e252e;
+  --color-code: #0a0d11;
+  --color-primary: #eef2f6;
+  --color-primary-hover: #ffffff;
+  --color-primary-ink: #0b0e12;
+  --color-link: #7aa8f0;
+  --color-danger-bg: #2a1517;
+  --color-danger-line: #5a2a2e;
+  --color-ok-bg: #10231a;
+  --color-ok-line: #1f4a33;
+  --color-thumb: #323b48;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+input,
+textarea,
+pre,
+.selectable {
+  user-select: text;
+}
+
+button {
+  cursor: pointer;
+}
+
+@layer base {
+  button,
+  input,
+  textarea,
+  select {
+    color: inherit;
+  }
+
+  input,
+  textarea,
+  select {
+    background-color: transparent;
+  }
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: 1px;
+  }
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+
+.no-drag,
+.drag button,
+.drag input {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-thumb);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+.xterm {
+  height: 100%;
+  padding: 2px;
+}
+
+.xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+
+.xterm:focus-visible,
+.xterm :focus-visible {
+  outline: none;
+}
