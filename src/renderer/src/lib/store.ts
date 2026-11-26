@@ -6,7 +6,7 @@ export type Rail = 'proyectos' | 'cambios' | 'ajustes'
 export type Tab = 'agente' | 'terminal' | 'git' | 'info'
 export type View = 'todos' | 'activo' | 'pausado' | 'archivado' | 'dirty' | 'enviar' | 'traer' | 'sinremoto' | 'operacion'
 export type Sort = 'reciente' | 'nombre'
-export type GitView = 'cambios' | 'historial' | 'remotos' | 'actividad'
+export type GitView = 'cambios' | 'historial' | 'comparar' | 'archivo' | 'remotos' | 'actividad'
 
 export interface TermSession {
   id: string

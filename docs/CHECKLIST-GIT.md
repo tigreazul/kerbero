@@ -2,14 +2,14 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **45 / 128**
+Progreso: **67 / 128**
 
 | Fase | Hechos |
 |---|---|
 | 0 Fundamentos | 14 / 14 ✅ |
 | 1 Multiproyecto y remoto | 14 / 14 ✅ |
 | 2 GitTab, staging y commit | 17 / 17 ✅ |
-| 3 Historial y diff | 0 / 22 |
+| 3 Historial y diff | 22 / 22 ✅ |
 | 4 Ramas, stash, worktrees | 0 / 16 |
 | 5 Grafo | 0 / 8 |
 | 6 Merge, rebase, conflictos | 0 / 12 |
@@ -75,28 +75,28 @@ Progreso: **45 / 128**
 
 ## Fase 3 — Historial, diff y deshacer básico
 
-- [ ] 3.1 Log con padres, refs, `%aN`, firma y paginación
-- [ ] 3.2 Lista de historial virtualizada con scroll infinito
-- [ ] 3.3 Diff estructurado: `git.show` (commit)
-- [ ] 3.4 Diff estructurado: `git.diffRange` (rango, staged, opciones)
-- [ ] 3.5 Detalle de commit (contiene en ramas/tags, copiar SHA/mensaje, guardar archivo, firma)
-- [ ] 3.6 Revertir commit (incluye merges con `-m 1`)
-- [ ] 3.7 Reset soft / mixed / hard con ref de respaldo
-- [ ] 3.8 Navegar árbol de archivos en un commit
-- [ ] 3.9 Restaurar archivo desde un commit
-- [ ] 3.10 Visor de diff: unificado / split
-- [ ] 3.11 Visor de diff: word-diff, sintaxis, ignorar espacios, contexto
-- [ ] 3.12 Visor de diff: buscar (⌘F), invisibles, chmod, saltar entre cambios
-- [ ] 3.13 Stage / unstage por hunk
-- [ ] 3.14 Stage / unstage por línea
-- [ ] 3.15 Descartar hunk / línea
-- [ ] 3.16 Comparar dos commits / WIP vs ref / rama vs rama
-- [ ] 3.17 Búsqueda de commits (mensaje, autor, pickaxe, ruta)
-- [ ] 3.18 Historial de archivo (`--follow`)
-- [ ] 3.19 Blame
-- [ ] 3.20 Historial de bloque de líneas (`log -L`)
-- [ ] 3.21 Reflog y commits perdidos
-- [ ] 3.22 Avatares locales + .mailmap
+- [x] 3.1 Log con padres, refs, `%aN` y paginación (la firma se verifica en el detalle, no en la lista, por rendimiento)
+- [x] 3.2 Lista de historial virtualizada con scroll infinito (virtualización propia, sin dependencias nuevas)
+- [x] 3.3 Diff estructurado: `git.show` (commit)
+- [x] 3.4 Diff estructurado: `git.diffRange` (rango, staged, opciones)
+- [x] 3.5 Detalle de commit (contiene en ramas/tags, copiar SHA/mensaje, guardar archivo, firma)
+- [x] 3.6 Revertir commit (incluye merges con `-m 1`)
+- [x] 3.7 Reset soft / mixed / hard con ref de respaldo
+- [x] 3.8 Navegar árbol de archivos en un commit
+- [x] 3.9 Restaurar archivo desde un commit
+- [x] 3.10 Visor de diff: unificado / split
+- [x] 3.11 Visor de diff: word-diff, resaltado ligero propio, ignorar espacios, contexto
+- [x] 3.12 Visor de diff: buscar (⌘F), invisibles, chmod, saltar entre cambios
+- [x] 3.13 Stage / unstage por hunk
+- [x] 3.14 Stage / unstage por línea
+- [x] 3.15 Descartar hunk / línea
+- [x] 3.16 Comparar dos commits / WIP vs ref / rama vs rama
+- [x] 3.17 Búsqueda de commits (mensaje, autor, pickaxe, ruta)
+- [x] 3.18 Historial de archivo (`--follow`)
+- [x] 3.19 Blame
+- [x] 3.20 Historial de bloque de líneas (`log -L`)
+- [x] 3.21 Reflog y commits perdidos
+- [x] 3.22 Avatares locales + .mailmap
 
 ## Fase 4 — Ramas, tags, stash y worktrees
 

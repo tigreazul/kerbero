@@ -195,6 +195,8 @@ export interface KerberoApi {
   rpc(method: string, params?: unknown): Promise<{ ok: true; result: any } | { ok: false; error: string }>
   onEvent(cb: (e: EngineEvent) => void): () => void
   pickFolder(): Promise<string | null>
+  /** Diálogo nativo «Guardar como»; devuelve la ruta elegida o null. */
+  saveDialog(defaultName: string): Promise<string | null>
   reveal(path: string): Promise<void>
   openPath(path: string): Promise<void>
   openInEditor(path: string): Promise<string | null>
@@ -244,4 +246,104 @@ export interface BulkItem {
   status: 'running' | 'ok' | 'error' | 'skipped'
   message: string
   project: Project | null
+}
+
+// ── Historial (Fase 3) ─────────────────────────────────────────────────
+
+/** Firma de un commit: G buena, B mala, U desconocida, X/Y caducada, R revocada, E no verificable, N sin firma. */
+export type SigStatus = 'G' | 'B' | 'U' | 'X' | 'Y' | 'R' | 'E' | 'N' | ''
+
+export interface LogEntry {
+  hash: string
+  short: string
+  parents: string[]
+  /** Tal cual git: 'HEAD -> main', 'origin/main', 'tag: v1'. */
+  refs: string[]
+  author: string
+  email: string
+  at: number
+  sig: SigStatus
+  subject: string
+}
+
+export interface LogQuery {
+  skip?: number
+  limit?: number
+  all?: boolean
+  firstParent?: boolean
+  grep?: string
+  author?: string
+  /** Pickaxe (-S): commits que agregan o quitan este texto. */
+  text?: string
+  file?: string
+  follow?: boolean
+  rev?: string
+}
+
+export interface ChangedFile {
+  path: string
+  origPath: string | null
+  /** A, M, D, R, C, T */
+  status: string
+  add: number | null
+  del: number | null
+  binary: boolean
+}
+
+export interface CommitDetail {
+  hash: string
+  parents: string[]
+  refs: string[]
+  author: string
+  email: string
+  at: number
+  committer: string
+  committedAt: number
+  subject: string
+  body: string
+  sig: SigStatus
+  signer: string | null
+  files: ChangedFile[]
+  branches: string[]
+  tags: string[]
+}
+
+/** Parámetros de git.diffText. */
+export interface DiffQuery {
+  /** Base. Vacía con `b` = padre de `b` (diff de un commit). */
+  a?: string
+  /** Destino. Vacío = árbol de trabajo (o índice con `staged`). */
+  b?: string
+  staged?: boolean
+  files?: string[]
+  ignoreWs?: boolean
+  context?: number
+}
+
+export interface TreeEntry {
+  name: string
+  path: string
+  kind: 'blob' | 'tree' | 'commit'
+  size: number | null
+}
+
+export interface BlameLine {
+  line: number
+  hash: string
+  author: string
+  at: number
+  summary: string
+  text: string
+}
+
+export interface LineHistory {
+  commit: LogEntry
+  patch: string
+}
+
+export interface ReflogEntry {
+  hash: string
+  selector: string
+  action: string
+  at: number
 }

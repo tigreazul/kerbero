@@ -66,3 +66,25 @@ export function SectionLabel({ children, right }: { children: ReactNode; right?:
     </div>
   )
 }
+
+/** Avatar local con iniciales y un color estable por email (sin Gravatar: nada sale del equipo). */
+export function Avatar({ name, email, size = 20 }: { name: string; email: string; size?: number }) {
+  let h = 0
+  for (const c of email.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join('')
+  return (
+    <span
+      aria-hidden
+      title={`${name} <${email}>`}
+      className="inline-flex flex-none items-center justify-center rounded-full font-sans font-semibold text-white"
+      style={{ width: size, height: size, fontSize: size * 0.42, background: `hsl(${h % 360} 45% 48%)` }}
+    >
+      {initials || '?'}
+    </span>
+  )
+}

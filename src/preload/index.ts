@@ -9,6 +9,7 @@ const api: KerberoApi = {
     return () => ipcRenderer.removeListener('engine:event', handler)
   },
   pickFolder: () => ipcRenderer.invoke('host:pickFolder'),
+  saveDialog: (name) => ipcRenderer.invoke('host:saveDialog', name),
   reveal: (path) => ipcRenderer.invoke('host:reveal', path),
   openPath: (path) => ipcRenderer.invoke('host:openPath', path),
   openInEditor: (path) => ipcRenderer.invoke('host:openInEditor', path),

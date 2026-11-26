@@ -64,6 +64,12 @@ function registerIpc(): void {
     return res.canceled ? null : res.filePaths[0]
   })
 
+  ipcMain.handle('host:saveDialog', async (_e, name: unknown) => {
+    const base = typeof name === 'string' ? name.replace(/[/\\]/g, '_').slice(0, 200) : 'archivo'
+    const res = await dialog.showSaveDialog(win!, { defaultPath: join(app.getPath('downloads'), base) })
+    return res.canceled || !res.filePath ? null : res.filePath
+  })
+
   ipcMain.handle('host:reveal', (_e, p: unknown) => {
     if (validDir(p)) shell.showItemInFolder(p)
   })

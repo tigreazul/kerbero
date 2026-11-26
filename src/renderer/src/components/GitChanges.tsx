@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Minus, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
+import { History, Minus, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { FileChange, IgnoredEntry, Project } from '@shared/types'
 import { rpc } from '../lib/api'
@@ -131,7 +131,8 @@ function Row({
   onToggle,
   onDiscard,
   onKey,
-  run
+  run,
+  onOpenFile
 }: {
   f: FileChange
   side: Side
@@ -142,6 +143,7 @@ function Row({
   onDiscard?: () => void
   onKey: (e: KeyboardEvent<HTMLButtonElement>) => void
   run: RunGit
+  onOpenFile?: (path: string) => void
 }) {
   const [menu, setMenu] = useState(false)
   const k = (side === 'staged' ? f.staged : f.unstaged) ?? f.kind
@@ -178,6 +180,11 @@ function Row({
         </span>
       )}
       <span className="hidden flex-none items-center gap-0.5 group-focus-within:flex group-hover:flex">
+        {onOpenFile && f.unstaged !== '?' && f.staged !== 'A' && (
+          <button type="button" aria-label="Historial y blame" title="Historial y blame" onClick={() => onOpenFile(f.path)} className="flex size-6 items-center justify-center rounded-md border-0 bg-transparent text-sub hover:bg-card">
+            <History size={13} />
+          </button>
+        )}
         {side === 'unstaged' && (
           <button type="button" aria-label="Ignorar" title="Ignorar…" onClick={() => setMenu(true)} className="flex size-6 items-center justify-center rounded-md border-0 bg-transparent text-sub hover:bg-card">
             <MoreHorizontal size={14} />
@@ -228,7 +235,8 @@ export function StagingLists({
   picked,
   setPicked,
   run,
-  busy
+  busy,
+  onOpenFile
 }: {
   p: Project
   files: FileChange[]
@@ -236,6 +244,7 @@ export function StagingLists({
   setPicked: (x: Picked | null) => void
   run: RunGit
   busy: boolean
+  onOpenFile?: (path: string) => void
 }) {
   // Un conflicto se resuelve en el árbol de trabajo: solo aparece en «Cambios».
   const staged = files.filter((f) => f.staged && f.kind !== 'U')
@@ -333,6 +342,7 @@ export function StagingLists({
           onToggle={() => unstage([f])}
           onKey={onKey('staged', f)}
           run={run}
+          onOpenFile={onOpenFile}
         />
       ))}
       {header(
@@ -362,6 +372,7 @@ export function StagingLists({
           onDiscard={f.unstaged === 'U' ? undefined : () => void discard([f])}
           onKey={onKey('unstaged', f)}
           run={run}
+          onOpenFile={onOpenFile}
         />
       ))}
       <button

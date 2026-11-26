@@ -1,5 +1,6 @@
 //! Operaciones Git mediante la CLI del sistema.
 
+pub mod history;
 pub mod remote;
 pub mod runner;
 pub mod templates;
@@ -395,6 +396,7 @@ pub async fn diff(path: &str, files: &[String], max: usize, mode: DiffMode) -> R
         DiffMode::Staged => vec!["diff", "--cached"],
         DiffMode::Worktree => vec!["diff"],
     };
+    args.extend(["--no-color", "--src-prefix=a/", "--dst-prefix=b/"]);
     args.push("--");
     let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
     if files.is_empty() {
@@ -1262,6 +1264,184 @@ mod tests {
         assert_eq!(status(fp).await.unwrap().files[0].unstaged.as_deref(), Some("?"));
         assert_eq!(std::fs::read_to_string(f.join("a")).unwrap(), "2\n");
         let _ = std::fs::remove_dir_all(&f);
+    }
+
+    #[tokio::test]
+    async fn history_show_diff_compare_tree_blame() {
+        use history::*;
+        let d = repo("hist");
+        let p = d.to_str().unwrap();
+        std::fs::write(d.join("a.txt"), "uno\ndos\ntres\n").unwrap();
+        sh(&d, &["commit", "-qam", "feat: tres lineas"]);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/x.rs"), "fn x() {}\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "feat: x"]);
+        sh(&d, &["tag", "v1"]);
+        std::fs::write(d.join("a.txt"), "uno\nDOS\ntres\n").unwrap();
+        sh(&d, &["commit", "-qam", "fix: dos"]);
+
+        let all = log(p, &LogQuery { limit: 50, ..Default::default() }).await.unwrap();
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].subject, "fix: dos");
+        assert!(all[1].refs.iter().any(|r| r == "tag: v1"));
+        assert_eq!(all[3].parents.len(), 0);
+        let found = log(p, &LogQuery { limit: 50, grep: Some("TRES".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(found.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["feat: tres lineas"]);
+        let pick = log(p, &LogQuery { limit: 50, text: Some("DOS".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(pick.len(), 1);
+        let byfile = log(p, &LogQuery { limit: 50, file: Some("src/x.rs".into()), ..Default::default() }).await.unwrap();
+        assert_eq!(byfile.len(), 1);
+        let page = log(p, &LogQuery { limit: 2, skip: 2, ..Default::default() }).await.unwrap();
+        assert_eq!(page[0].subject, "feat: tres lineas");
+        assert!(log(p, &LogQuery { limit: 5, rev: Some("--all".into()), ..Default::default() }).await.is_err());
+        assert!(log(p, &LogQuery { limit: 5, author: Some("t.*(".into()), ..Default::default() }).await.is_ok());
+
+        let c = show(p, "HEAD~1").await.unwrap();
+        assert_eq!(c.subject, "feat: x");
+        assert_eq!(c.files.len(), 1);
+        assert_eq!((c.files[0].path.as_str(), c.files[0].status.as_str(), c.files[0].add), ("src/x.rs", "A", Some(1)));
+        assert!(c.branches.iter().any(|b| b == "main") && c.tags == ["v1"]);
+        let root = show(p, &all[3].hash).await.unwrap();
+        assert_eq!(root.files[0].path, "a.txt");
+
+        let dq = DiffQuery { b: Some("HEAD".into()), ..Default::default() };
+        let t = diff_text(p, &dq, 100_000).await.unwrap();
+        assert!(t.contains("-dos") && t.contains("+DOS"));
+        let t = diff_text(p, &DiffQuery { a: Some("v1".into()), b: Some("HEAD".into()), files: vec!["a.txt".into()], ..Default::default() }, 100_000).await.unwrap();
+        assert!(t.contains("+DOS"));
+        let ws = diff_text(p, &DiffQuery { b: Some("HEAD".into()), context: Some(0), ..Default::default() }, 100_000).await.unwrap();
+        assert!(!ws.lines().any(|l| l == " uno"), "sin contexto no hay líneas de contexto");
+        assert!(diff_text(p, &DiffQuery { a: Some("x..y".into()), ..Default::default() }, 1000).await.is_err());
+        let cmp = compare(p, "v1", Some("HEAD")).await.unwrap();
+        assert_eq!(cmp.len(), 1);
+        std::fs::write(d.join("nuevo.txt"), "w\n").unwrap();
+        sh(&d, &["add", "nuevo.txt"]);
+        assert!(compare(p, "HEAD", None).await.unwrap().iter().any(|f| f.path == "nuevo.txt"));
+        sh(&d, &["rm", "-q", "--cached", "nuevo.txt"]);
+        std::fs::remove_file(d.join("nuevo.txt")).unwrap();
+
+        let t = tree(p, "HEAD", "").await.unwrap();
+        assert_eq!(t[0].name, "src");
+        assert_eq!(t[0].kind, "tree");
+        assert_eq!(tree(p, "HEAD", "src").await.unwrap()[0].path, "src/x.rs");
+        assert_eq!(blob_text(p, "v1", "a.txt").await.unwrap(), "uno\ndos\ntres\n");
+        assert!(blob_text(p, "HEAD", "../etc/passwd").await.is_err());
+        let dest = std::env::temp_dir().join(format!("kerbero-test-save-{}", std::process::id()));
+        save_blob(p, "v1", "a.txt", dest.to_str().unwrap()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "uno\ndos\ntres\n");
+        let _ = std::fs::remove_file(&dest);
+
+        let b = blame(p, None, "a.txt").await.unwrap();
+        assert_eq!(b.len(), 3);
+        assert_eq!((b[1].text.as_str(), b[1].summary.as_str()), ("DOS", "fix: dos"));
+        assert_eq!(b[0].summary, "feat: tres lineas");
+        let lh = line_history(p, "a.txt", 2, 2).await.unwrap();
+        assert!(lh.len() >= 2, "{:?}", lh.iter().map(|x| &x.commit.subject).collect::<Vec<_>>());
+        assert_eq!(lh[0].commit.subject, "fix: dos");
+        assert!(lh[0].patch.contains("+DOS"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn revert_reset_restore_reflog_and_partial_patches() {
+        use history::*;
+        let d = repo("undo");
+        let p = d.to_str().unwrap();
+        std::fs::write(d.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n").unwrap();
+        sh(&d, &["commit", "-qam", "diez"]);
+        std::fs::write(d.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\nDIEZ\n").unwrap();
+        sh(&d, &["commit", "-qam", "malo"]);
+        revert(p, "HEAD").await.unwrap();
+        assert!(std::fs::read_to_string(d.join("a.txt")).unwrap().ends_with("10\n"));
+        assert!(work::last_message(p).await.unwrap().starts_with("Revert \"malo\""));
+
+        // Reset duro con respaldo.
+        let head = String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+        let backup = reset(p, "HEAD~2", "hard").await.unwrap();
+        assert_eq!(work::last_message(p).await.unwrap(), "diez");
+        let saved = String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-parse", &backup]).output().unwrap().stdout).unwrap();
+        assert_eq!(saved, head);
+        assert_eq!(backups(p).await.len(), 1);
+        assert!(reset(p, "HEAD", "otro").await.is_err());
+        // Reflog y rescatar una rama.
+        let rl = reflog(p, 20).await.unwrap();
+        assert!(rl.iter().any(|r| r.action.starts_with("reset")));
+        branch_at(p, "rescate", head.trim()).await.unwrap();
+        assert!(branch_at(p, "-x", "HEAD").await.is_err());
+        // Restaurar un archivo desde otra revisión.
+        restore_files(p, "rescate~1", &["a.txt".into()]).await.unwrap();
+        assert!(std::fs::read_to_string(d.join("a.txt")).unwrap().contains("DIEZ"));
+        sh(&d, &["reset", "-q", "--hard"]);
+
+        // Parche parcial: dos cambios separados, solo se prepara el primero.
+        std::fs::write(d.join("a.txt"), "UNO\n2\n3\n4\n5\n6\n7\n8\n9\nDIEZ\n").unwrap();
+        let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n-1\n+UNO\n 2\n 3\n";
+        apply_patch(p, patch, true, false).await.unwrap();
+        let staged = diff_text(p, &DiffQuery { staged: true, ..Default::default() }, 100_000).await.unwrap();
+        assert!(staged.contains("+UNO") && !staged.contains("DIEZ"));
+        // Quitarlo de preparados (al revés sobre el índice).
+        apply_patch(p, patch, true, true).await.unwrap();
+        assert!(diff_text(p, &DiffQuery { staged: true, ..Default::default() }, 100_000).await.unwrap().is_empty());
+        // Descartar solo ese hunk del árbol de trabajo.
+        apply_patch(p, patch, false, true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "1\n2\n3\n4\n5\n6\n7\n8\n9\nDIEZ\n");
+        assert!(apply_patch(p, "diff --git a/x b/x\n--- /etc/passwd\n+++ b/x\n", true, false).await.is_err());
+        assert!(apply_patch(p, "diff --git a/../x b/../x\n--- a/../x\n+++ b/../x\n", true, false).await.is_err());
+        assert!(apply_patch(p, "--- a/x\n+++ b/x\n", true, false).await.is_err());
+        // Una línea de contenido que empieza por "-- " (comentario SQL) no es una cabecera.
+        std::fs::write(d.join("q.sql"), "-- uno\nselect 1;\n").unwrap();
+        sh(&d, &["add", "q.sql"]);
+        sh(&d, &["commit", "-qm", "sql"]);
+        std::fs::write(d.join("q.sql"), "select 1;\n").unwrap();
+        let sql = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1 @@\n--- uno\n select 1;\n";
+        apply_patch(p, sql, true, false).await.unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn history_edge_cases() {
+        use history::*;
+        let d = repo("histedge");
+        let p = d.to_str().unwrap();
+        // Rama con Unicode y tag con '+': revisiones válidas.
+        sh(&d, &["branch", "feat/añadir-login"]);
+        sh(&d, &["tag", "v1.0+build.5"]);
+        assert!(resolve(p, "feat/añadir-login").await.is_ok());
+        assert!(resolve(p, "v1.0+build.5").await.is_ok());
+        assert!(resolve(p, "HEAD:a.txt").await.is_err());
+        assert!(resolve(p, "a b").await.is_err());
+        // Asunto con separadores raros: no desaparece ni se desalinea.
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "raro \u{1f} medio \u{1e} fin"]);
+        let l = log(p, &LogQuery { limit: 10, ..Default::default() }).await.unwrap();
+        assert_eq!(l.len(), 2);
+        assert!(l[0].subject.starts_with("raro"));
+        let c = show(p, "HEAD").await.unwrap();
+        assert!(c.subject.starts_with("raro") && c.body.is_empty());
+        // diff.noprefix del usuario no cambia las rutas que lee la UI.
+        sh(&d, &["config", "diff.noprefix", "true"]);
+        std::fs::create_dir_all(d.join("c")).unwrap();
+        std::fs::write(d.join("c/main.c"), "x\n").unwrap();
+        sh(&d, &["add", "."]);
+        let t = diff_text(p, &DiffQuery { staged: true, ..Default::default() }, 10_000).await.unwrap();
+        assert!(t.contains("+++ b/c/main.c"), "{t}");
+        // Reflog con la fecha del movimiento, no la del commit.
+        sh(&d, &["commit", "-qm", "main.c"]);
+        let old = StdCommand::new("git")
+            .arg("-C")
+            .arg(&d)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "viejo"])
+            .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00")
+            .output()
+            .unwrap();
+        assert!(old.status.success());
+        sh(&d, &["checkout", "-q", "HEAD~1"]);
+        sh(&d, &["checkout", "-q", "HEAD@{1}"]);
+        let rl = reflog(p, 5).await.unwrap();
+        assert!(rl[0].at > 1_700_000_000, "{:?}", rl.iter().map(|r| (&r.action, r.at)).collect::<Vec<_>>());
+        // En HEAD separado, "(HEAD detached …)" no es una rama.
+        assert!(show(p, "HEAD").await.unwrap().branches.iter().all(|b| !b.starts_with('(')));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]

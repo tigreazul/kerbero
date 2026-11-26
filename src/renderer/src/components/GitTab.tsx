@@ -1,13 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import type { Commit, GitStatus, Project } from '@shared/types'
-import { errText, fmtAgo, rpc } from '../lib/api'
+import type { GitStatus, Project } from '@shared/types'
+import { errText, rpc } from '../lib/api'
 import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
 import { runInTerminal } from '../lib/terminals'
 import { usePatchProject } from '../lib/queries'
 import { type GitView, useStore } from '../lib/store'
 import { ActivityPanel, RunningOps } from './GitActivity'
+import type { RunGit } from './GitToolbar'
+import DiffViewer from './DiffViewer'
 import { DiffPane, type Picked, StagingLists } from './GitChanges'
+import GitCompare from './GitCompare'
+import GitFileView from './GitFileView'
+import GitHistory from './GitHistory'
 import GitCommitBox from './GitCommitBox'
 import { GitRemotes } from './GitRemotes'
 import GitToolbar from './GitToolbar'
@@ -21,25 +26,44 @@ function lastFailed(repo: string): string | null {
   return items[0]?.command ?? null
 }
 
-function History({ p }: { p: Project }) {
-  const log = useQuery({
-    queryKey: ['git', p.id, 'log'],
-    queryFn: () => rpc<Commit[]>('git.log', { projectId: p.id, limit: 100 })
+/** Diff de un archivo local con acciones por hunk y por línea (preparar, quitar, descartar). */
+function ChangesDiff({ p, picked, files, run, busy }: { p: Project; picked: Picked | null; files: GitStatus['files']; run: RunGit; busy: boolean }) {
+  const f = picked ? files.find((x) => x.path === picked.path) : undefined
+  // Los archivos nuevos sin seguimiento no tienen diff: se muestra su contenido.
+  const untracked = picked?.side === 'unstaged' && f?.unstaged === '?'
+  const diff = useQuery({
+    queryKey: ['git', p.id, 'changesDiff', picked?.path, picked?.side, f?.origPath],
+    queryFn: () =>
+      rpc<string>('git.diffText', {
+        projectId: p.id,
+        staged: picked!.side === 'staged',
+        files: f?.origPath ? [f.origPath, picked!.path] : [picked!.path],
+        // El parche se arma sobre este diff: siempre exacto (sin -w) y con el contexto que
+        // muestra el visor en este modo (3).
+        ignoreWs: false,
+        context: 3
+      }),
+    enabled: !!picked && !untracked
   })
+  if (!picked || untracked) return <DiffPane projectId={p.id} picked={picked} />
   return (
-    <div className="overflow-hidden rounded-xl border border-line">
-      {(log.data ?? []).map((c) => (
-        <div key={c.hash} className="flex items-center gap-3 border-b border-line-soft px-[13px] py-2.5 last:border-b-0">
-          <span className="selectable flex-none font-mono text-[11.5px] text-muted">{c.short}</span>
-          <span className="selectable min-w-0 flex-1 truncate font-mono text-[13px]" title={c.subject}>
-            {c.subject}
-          </span>
-          <span className="flex-none text-[12px] text-muted">{c.author}</span>
-          <span className="w-20 flex-none text-right text-[12px] text-muted">{fmtAgo(c.at)}</span>
-        </div>
-      ))}
-      {log.data?.length === 0 && <div className="px-[13px] py-2.5 text-[12.5px] text-muted">Sin commits todavía</div>}
-    </div>
+    <DiffViewer
+      text={diff.data ?? ''}
+      loading={diff.isLoading}
+      error={diff.isError ? errText(diff.error) : null}
+      title={
+        <span className="font-mono">
+          {picked.path} <span className="font-sans text-muted">· {picked.side === 'staged' ? 'preparado' : 'sin preparar'}</span>
+        </span>
+      }
+      path={picked.path}
+      // Un renombre sin preparar (intent-to-add) no admite parches parciales: el hunk iría a la
+      // ruta vieja del índice. Se prepara el archivo entero con +.
+      actions={picked.side === 'staged' ? 'unstage' : f?.origPath ? null : 'stage'}
+      busy={busy || diff.isFetching}
+      onApply={(patch, mode, label) => run('git.applyPatch', { patch, cached: mode.cached, reverse: mode.reverse }, label)}
+      emptyText="Sin diferencias de texto"
+    />
   )
 }
 
@@ -78,6 +102,23 @@ export default function GitTab({ project: p }: { project: Project }) {
   const split = useStore((s) => s.gitSplit)
   const set = useStore((s) => s.set)
   const [picked, setPicked] = useState<Picked | null>(null)
+  const [fileView, setFileView] = useState<{ file: string; rev?: string; from: GitView } | null>(null)
+  const [cmp, setCmp] = useState<{ a?: string; b?: string; n: number }>({ n: 0 })
+  const [focus, setFocus] = useState<{ hash: string; n: number } | null>(null)
+  // Historial queda montado (oculto) al ir a un archivo o a Comparar: conserva filtros y selección.
+  const [historyMounted, setHistoryMounted] = useState(view === 'historial')
+  useEffect(() => {
+    if (view === 'historial') setHistoryMounted(true)
+  }, [view])
+  // 'archivo' se persiste, pero el archivo elegido no: sin él se vuelve a Historial.
+  useEffect(() => {
+    if (view === 'archivo' && !fileView) set({ gitView: 'historial' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const openFile = (file: string, rev?: string): void => {
+    setFileView({ file, rev, from: view === 'archivo' ? 'historial' : view })
+    set({ gitView: 'archivo' })
+  }
   const [committing, setCommitting] = useState(false)
 
   const status = useQuery({
@@ -216,6 +257,7 @@ export default function GitTab({ project: p }: { project: Project }) {
   const views: { value: GitView; label: string }[] = [
     { value: 'cambios', label: files.length ? `Cambios · ${files.length}` : 'Cambios' },
     { value: 'historial', label: 'Historial' },
+    { value: 'comparar', label: 'Comparar' },
     { value: 'remotos', label: 'Remotos' },
     { value: 'actividad', label: 'Actividad' }
   ]
@@ -304,21 +346,53 @@ export default function GitTab({ project: p }: { project: Project }) {
                   Árbol de trabajo limpio
                 </div>
               ) : (
-                <StagingLists p={p} files={files} picked={picked} setPicked={setPicked} run={runGit} busy={busy} />
+                <StagingLists p={p} files={files} picked={picked} setPicked={setPicked} run={runGit} busy={busy} onOpenFile={(f) => openFile(f)} />
               )}
             </div>
             <GitCommitBox p={p} st={st} files={files} busy={busy} setBusy={setCommitting} run={runGit} />
           </div>
           <Splitter width={split} onChange={(w) => set({ gitSplit: w })} />
           <div className="min-h-0 min-w-0 flex-1">
-            <DiffPane projectId={p.id} picked={picked} />
+            <ChangesDiff p={p} picked={picked} files={files} run={runGit} busy={busy} />
           </div>
+        </div>
+      ) : view === 'historial' ? null : view === 'comparar' ? (
+        <div className="flex min-h-0 flex-1 border-t border-line">
+          <GitCompare key={cmp.n} p={p} a={cmp.a} b={cmp.b} />
+        </div>
+      ) : view === 'archivo' && fileView ? (
+        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+          <GitFileView
+            p={p}
+            file={fileView.file}
+            rev={fileView.rev}
+            onBack={() => set({ gitView: fileView.from })}
+            onShowCommit={(h) => {
+              setFocus({ hash: h, n: (focus?.n ?? 0) + 1 })
+              set({ gitView: 'historial' })
+            }}
+          />
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pb-6">
-          {view === 'historial' && <History p={p} />}
+          {view === 'archivo' && <div className="pt-4 text-[13px] text-muted">Elige un archivo desde Cambios o Historial.</div>}
           {view === 'remotos' && <GitRemotes p={p} busy={busy} run={runGit} />}
           {view === 'actividad' && <ActivityPanel repo={p.path} projectId={p.id} open />}
+        </div>
+      )}
+      {historyMounted && (
+        <div className={`min-h-0 flex-1 border-t border-line ${view === 'historial' ? 'flex' : 'hidden'}`}>
+          <GitHistory
+            p={p}
+            run={runGit}
+            busy={busy}
+            focus={focus}
+            onOpenFile={openFile}
+            onCompare={(a, b) => {
+              setCmp({ a, b, n: cmp.n + 1 })
+              set({ gitView: 'comparar' })
+            }}
+          />
         </div>
       )}
     </div>

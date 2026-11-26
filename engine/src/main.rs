@@ -35,6 +35,11 @@ impl Ctx {
     }
 }
 
+/// Nanosegundos actuales (para nombres temporales únicos).
+pub fn now_nanos() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -62,8 +67,17 @@ fn p_strs(p: &Value, k: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Pila amplia en los hilos del runtime: el future de `dispatch` (muchos métodos) es grande,
+    // sobre todo en builds de depuración, y la pila por defecto (2 MB) se desborda.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(16 * 1024 * 1024)
+        .build()?
+        .block_on(Box::pin(run()))
+}
+
+async fn run() -> Result<()> {
     let mut db_path: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -466,6 +480,73 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
         "git.ignored" => {
             let (_, path) = project_path(ctx, &p).await?;
             Ok(serde_json::to_value(git::work::ignored(&path).await?)?)
+        }
+        "git.history" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let q: git::history::LogQuery = serde_json::from_value(p.clone())?;
+            Ok(serde_json::to_value(git::history::log(&path, &q).await?)?)
+        }
+        "git.show" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::history::show(&path, &p_str(&p, "rev")?).await?)?)
+        }
+        "git.diffText" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let q: git::history::DiffQuery = serde_json::from_value(p.clone())?;
+            Ok(json!(git::history::diff_text(&path, &q, 400_000).await?))
+        }
+        "git.compare" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let b = p.get("b").and_then(Value::as_str);
+            Ok(serde_json::to_value(git::history::compare(&path, &p_str(&p, "a")?, b).await?)?)
+        }
+        "git.tree" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let dir = p.get("dir").and_then(Value::as_str).unwrap_or("");
+            Ok(serde_json::to_value(git::history::tree(&path, &p_str(&p, "rev")?, dir).await?)?)
+        }
+        "git.blobText" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::history::blob_text(&path, &p_str(&p, "rev")?, &p_str(&p, "file")?).await?))
+        }
+        "git.saveBlob" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            git::history::save_blob(&path, &p_str(&p, "rev")?, &p_str(&p, "file")?, &p_str(&p, "dest")?).await?;
+            Ok(Value::Null)
+        }
+        "git.blame" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let rev = p.get("rev").and_then(Value::as_str);
+            Ok(serde_json::to_value(git::history::blame(&path, rev, &p_str(&p, "file")?).await?)?)
+        }
+        "git.lineHistory" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let (start, end) = (p_i64(&p, "start")? as u32, p_i64(&p, "end")? as u32);
+            Ok(serde_json::to_value(git::history::line_history(&path, &p_str(&p, "file")?, start, end).await?)?)
+        }
+        "git.reflog" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::history::reflog(&path, p.get("limit").and_then(Value::as_i64).unwrap_or(100)).await?)?)
+        }
+        "git.backups" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let list: Vec<Value> = git::history::backups(&path).await.into_iter().map(|(r, s)| json!({ "ref": r, "short": s })).collect();
+            Ok(json!(list))
+        }
+        "git.revert" | "git.reset" | "git.restoreFiles" | "git.branchAt" | "git.applyPatch" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = match method {
+                "git.revert" => git::history::revert(&path, &p_str(&p, "rev")?).await,
+                "git.reset" => git::history::reset(&path, &p_str(&p, "rev")?, &p_str(&p, "mode")?).await,
+                "git.restoreFiles" => git::history::restore_files(&path, &p_str(&p, "rev")?, &p_strs(&p, "files")).await,
+                "git.branchAt" => git::history::branch_at(&path, p_str(&p, "name")?.trim(), &p_str(&p, "rev")?).await,
+                _ => {
+                    let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+                    git::history::apply_patch(&path, &p_str(&p, "patch")?, flag("cached"), flag("reverse")).await
+                }
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
         }
         "git.gitignoreTemplates" => Ok(json!(git::templates::names())),
         "git.probe" => Ok(json!(git::runner::probe_git(&p_str(&p, "path")?).await?)),
