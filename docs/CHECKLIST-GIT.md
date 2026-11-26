@@ -2,7 +2,7 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **91 / 128**
+Progreso: **103 / 128**
 
 | Fase | Hechos |
 |---|---|
@@ -12,7 +12,7 @@ Progreso: **91 / 128**
 | 3 Historial y diff | 22 / 22 ✅ |
 | 4 Ramas, stash, worktrees | 16 / 16 ✅ |
 | 5 Grafo | 8 / 8 ✅ |
-| 6 Merge, rebase, conflictos | 0 / 12 |
+| 6 Merge, rebase, conflictos | 12 / 12 ✅ |
 | 7 IA y agente | 0 / 6 |
 | 8 Hosting gh/glab | 0 / 5 |
 | 9 Productividad | 0 / 14 |
@@ -130,18 +130,18 @@ Progreso: **91 / 128**
 
 ## Fase 6 — Merge, rebase y conflictos
 
-- [ ] 6.1 Merge con opciones (ff, no-ff, squash, no-commit)
-- [ ] 6.2 Rebase con opciones (autostash, update-refs)
-- [ ] 6.3 Predicción de conflictos (`merge-tree`)
-- [ ] 6.4 Resolución de conflictos: tipos XY de `U`
-- [ ] 6.5 Resolución de conflictos: vista de tres paneles
-- [ ] 6.6 Resolución de conflictos con IA
-- [ ] 6.7 Herramientas externas de merge / diff + limpieza `.orig`
-- [ ] 6.8 Rebase interactivo visual
-- [ ] 6.9 Drop de commit y `rebase --onto`
-- [ ] 6.10 Bisect
-- [ ] 6.11 Deshacer última acción git
-- [ ] 6.12 Rehacer
+- [x] 6.1 Merge con opciones (ff, no-ff, squash, no-commit)
+- [x] 6.2 Rebase con opciones (autostash, update-refs)
+- [x] 6.3 Predicción de conflictos (`merge-tree`)
+- [x] 6.4 Resolución de conflictos: tipos XY de `U`
+- [x] 6.5 Resolución de conflictos: vista de tres paneles
+- [x] 6.6 Resolución de conflictos con IA
+- [x] 6.7 Herramientas externas de merge / diff + limpieza `.orig`
+- [x] 6.8 Rebase interactivo visual
+- [x] 6.9 Drop de commit y `rebase --onto`
+- [x] 6.10 Bisect
+- [x] 6.11 Deshacer última acción git
+- [x] 6.12 Rehacer
 
 ## Fase 7 — IA y agente sobre git
 

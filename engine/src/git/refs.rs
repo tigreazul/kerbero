@@ -505,8 +505,20 @@ pub async fn stash_snapshot(path: &str, message: &str, wait: bool) -> Result<boo
     } else {
         runner::try_lock(path).ok_or_else(|| anyhow!("hay otra operación git en curso en el proyecto"))?
     };
+    match snapshot_commit(path, message).await? {
+        Some(sha) => {
+            write(path, &["stash", "store", "-m", message, &sha]).await?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// Commit con forma de stash (padres HEAD, índice y archivos sin seguimiento) con los cambios
+/// actuales, sin guardarlo en la lista ni tocar el árbol. None si no hay cambios o commits.
+pub async fn snapshot_commit(path: &str, message: &str) -> Result<Option<String>> {
     let Ok(head) = read(path, &["rev-parse", "-q", "--verify", "HEAD"]).await.map(|s| s.trim().to_string()) else {
-        return Ok(false); // repo sin commits: no hay base para una copia
+        return Ok(None);
     };
     let created = read(path, &["stash", "create", message]).await?.trim().to_string();
     let untracked: Vec<String> = read(path, &["ls-files", "-z", "--others", "--exclude-standard"])
@@ -516,31 +528,26 @@ pub async fn stash_snapshot(path: &str, message: &str, wait: bool) -> Result<boo
         .map(str::to_string)
         .collect();
     if created.is_empty() && untracked.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
-    let sha = if untracked.is_empty() {
-        created
+    if untracked.is_empty() {
+        return Ok(Some(created));
+    }
+    let (index_commit, wtree) = if created.is_empty() {
+        let itree = read(path, &["write-tree"]).await?.trim().to_string();
+        let i = read(path, &["commit-tree", &itree, "-p", &head, "-m", &format!("index on {message}")]).await?.trim().to_string();
+        (i, itree)
     } else {
-        // Índice y árbol de lo con seguimiento: del stash creado o, si no había cambios, de HEAD.
-        let (index_commit, wtree) = if created.is_empty() {
-            let itree = read(path, &["write-tree"]).await?.trim().to_string();
-            let i = read(path, &["commit-tree", &itree, "-p", &head, "-m", &format!("index on {message}")]).await?.trim().to_string();
-            (i, itree)
-        } else {
-            let i = read(path, &["rev-parse", &format!("{created}^2")]).await?.trim().to_string();
-            let t = read(path, &["rev-parse", &format!("{created}^{{tree}}")]).await?.trim().to_string();
-            (i, t)
-        };
-        // Árbol con solo los archivos sin seguimiento, armado en un índice temporal.
-        let tmp = std::env::temp_dir().join(format!("kerbero-index-{}-{}", std::process::id(), crate::now_nanos()));
-        let utree = untracked_tree(path, &tmp, &untracked).await;
-        let _ = std::fs::remove_file(&tmp);
-        let utree = utree?;
-        let u = read(path, &["commit-tree", &utree, "-m", &format!("untracked files on {message}")]).await?.trim().to_string();
-        read(path, &["commit-tree", &wtree, "-p", &head, "-p", &index_commit, "-p", &u, "-m", message]).await?.trim().to_string()
+        let i = read(path, &["rev-parse", &format!("{created}^2")]).await?.trim().to_string();
+        let t = read(path, &["rev-parse", &format!("{created}^{{tree}}")]).await?.trim().to_string();
+        (i, t)
     };
-    write(path, &["stash", "store", "-m", message, &sha]).await?;
-    Ok(true)
+    let tmp = std::env::temp_dir().join(format!("kerbero-index-{}-{}", std::process::id(), crate::now_nanos()));
+    let utree = untracked_tree(path, &tmp, &untracked).await;
+    let _ = std::fs::remove_file(&tmp);
+    let utree = utree?;
+    let u = read(path, &["commit-tree", &utree, "-m", &format!("untracked files on {message}")]).await?.trim().to_string();
+    Ok(Some(read(path, &["commit-tree", &wtree, "-p", &head, "-p", &index_commit, "-p", &u, "-m", message]).await?.trim().to_string()))
 }
 
 async fn untracked_tree(path: &str, index_file: &Path, files: &[String]) -> Result<String> {

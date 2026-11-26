@@ -27,6 +27,10 @@ type Props = {
   busy: boolean
   onShowCommit: (hash: string) => void
   onCompare: (a: string, b?: string) => void
+  /** Abre el diálogo de merge de `name` en la rama actual. */
+  onMerge?: (name: string) => void
+  /** Abre el diálogo de rebase de la rama actual sobre `name` (o --onto). */
+  onRebase?: (name: string, mode: 'rebase' | 'onto') => void
 }
 
 // ───────────────────────── ramas fijadas (por proyecto) ─────────────────────────
@@ -339,8 +343,12 @@ function LocalRow({
   onShowCommit,
   onBranchFrom,
   onTagAt,
-  onDelete
+  onDelete,
+  onMerge,
+  onRebase
 }: {
+  onMerge?: () => void
+  onRebase?: (mode: 'rebase' | 'onto') => void
   b: Branch
   indent: boolean
   pinned: boolean
@@ -505,6 +513,21 @@ function LocalRow({
           <MenuItem disabled={b.current || !current} hint={b.current ? 'Es la rama actual' : !current ? 'No estás en ninguna rama (HEAD separado)' : undefined} onClick={act(onCompare)}>
             Comparar con la actual
           </MenuItem>
+          {onMerge && (
+            <MenuItem disabled={b.current || !current || busy} hint={b.current ? 'Es la rama actual' : `Trae sus cambios a ${current ?? 'HEAD'}`} onClick={act(onMerge)}>
+              Fusionar en la actual…
+            </MenuItem>
+          )}
+          {onRebase && (
+            <MenuItem disabled={b.current || !current || busy} hint={`Reescribe ${current ?? 'HEAD'} encima de ${b.name}`} onClick={act(() => onRebase('rebase'))}>
+              Rebase de la actual sobre esta…
+            </MenuItem>
+          )}
+          {onRebase && (
+            <MenuItem disabled={b.current || !current || busy} hint="Mueve un tramo de commits a otra base (--onto)" onClick={act(() => onRebase('onto'))}>
+              Mover commits encima de esta (--onto)…
+            </MenuItem>
+          )}
           <MenuItem hint={`${short(b.hash)} · ${b.subject}`} onClick={act(onShowCommit)}>
             Ver último commit
           </MenuItem>
@@ -534,8 +557,12 @@ function RemoteRow({
   onCheckout,
   onCompare,
   onShowCommit,
-  onDelete
+  onDelete,
+  onMerge,
+  onRebase
 }: {
+  onMerge?: () => void
+  onRebase?: (mode: 'rebase' | 'onto') => void
   b: Branch
   shortName: string
   indent: boolean
@@ -589,6 +616,16 @@ function RemoteRow({
           <MenuItem disabled={!current} hint={!current ? 'No estás en ninguna rama (HEAD separado)' : undefined} onClick={act(onCompare)}>
             Comparar con la actual
           </MenuItem>
+          {onMerge && (
+            <MenuItem disabled={!current || busy} hint={`Trae sus cambios a ${current ?? 'HEAD'}`} onClick={act(onMerge)}>
+              Fusionar en la actual…
+            </MenuItem>
+          )}
+          {onRebase && (
+            <MenuItem disabled={!current || busy} hint={`Reescribe ${current ?? 'HEAD'} encima de ${b.name}`} onClick={act(() => onRebase('rebase'))}>
+              Rebase de la actual sobre esta…
+            </MenuItem>
+          )}
           <MenuItem hint={`${short(b.hash)} · ${b.subject}`} onClick={act(onShowCommit)}>
             Ver commit
           </MenuItem>
@@ -877,7 +914,7 @@ function StaleSection({ list, defaultBranch, busy, onDelete }: { list: StaleBran
 
 // ───────────────────────── vista ─────────────────────────
 
-export default function GitBranches({ p, run, busy, onShowCommit, onCompare }: Props) {
+export default function GitBranches({ p, run, busy, onShowCommit, onCompare, onMerge, onRebase }: Props) {
   const refs = useQuery({ queryKey: ['git', p.id, 'refs'], queryFn: () => rpc<Refs>('git.refs', { projectId: p.id }) })
   const stale = useQuery({ queryKey: ['git', p.id, 'staleBranches'], queryFn: () => rpc<StaleBranch[]>('git.staleBranches', { projectId: p.id }) })
   const remotesQ = useQuery({ queryKey: ['git', p.id, 'remotes'], queryFn: () => rpc<GitRemote[]>('git.remotes', { projectId: p.id }) })
@@ -1085,6 +1122,8 @@ export default function GitBranches({ p, run, busy, onShowCommit, onCompare }: P
       onBranchFrom={() => setBranchForm({ from: b.name, n: Date.now() })}
       onTagAt={() => setTagForm({ rev: b.name, n: Date.now() })}
       onDelete={() => void deleteLocal(b)}
+      onMerge={onMerge && (() => onMerge(b.name))}
+      onRebase={onRebase && ((m) => onRebase(b.name, m))}
     />
   )
 
@@ -1103,6 +1142,8 @@ export default function GitBranches({ p, run, busy, onShowCommit, onCompare }: P
       onCompare={() => (current ? onCompare(b.name, current) : onCompare(b.name))}
       onShowCommit={() => onShowCommit(b.hash)}
       onDelete={() => void deleteRemote(b)}
+      onMerge={onMerge && (() => onMerge(b.name))}
+      onRebase={onRebase && ((m) => onRebase(b.name, m))}
     />
   )
 

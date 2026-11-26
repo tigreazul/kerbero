@@ -123,13 +123,36 @@ fn mutex_for(path: &str) -> Arc<tokio::sync::Mutex<()>> {
     rt().locks.lock().unwrap().entry(key(path)).or_default().clone()
 }
 
-/// Mientras vive, ninguna otra escritura de Kerbero toca el mismo repo.
-pub struct RepoGuard(#[allow(dead_code)] OwnedMutexGuard<()>);
+/// Mientras vive, ninguna otra escritura de Kerbero toca el mismo repo. `None` = el lock ya lo
+/// tiene esta misma tarea (ver `with_lock`).
+pub struct RepoGuard(#[allow(dead_code)] Option<OwnedMutexGuard<()>>);
+
+tokio::task_local! {
+    /// Repos cuyo lock ya tiene la tarea actual (para no bloquearse a sí misma).
+    static HELD: Vec<PathBuf>;
+}
+
+fn held(path: &str) -> bool {
+    let k = key(path);
+    HELD.try_with(|h| h.contains(&k)).unwrap_or(false)
+}
 
 /// Espera su turno para escribir en el repo. Las operaciones de otros terminan por timeout,
 /// así que la espera está acotada.
 pub async fn lock(path: &str) -> RepoGuard {
-    RepoGuard(mutex_for(path).lock_owned().await)
+    if held(path) {
+        return RepoGuard(None);
+    }
+    RepoGuard(Some(mutex_for(path).lock_owned().await))
+}
+
+/// Ejecuta `f` con el lock del repo tomado durante todo el tramo; las operaciones que llamen a
+/// `lock` dentro no esperan (el lock ya es suyo).
+pub async fn with_lock<F: std::future::Future>(path: &str, f: F) -> F::Output {
+    let _g = lock(path).await;
+    let mut list = HELD.try_with(|h| h.clone()).unwrap_or_default();
+    list.push(key(path));
+    HELD.scope(list, f).await
 }
 
 /// ¿Está Kerbero escribiendo ahora mismo en el repo?
@@ -139,7 +162,10 @@ pub fn is_locked(path: &str) -> bool {
 
 /// Toma el lock solo si está libre (para tareas en segundo plano que no deben esperar).
 pub fn try_lock(path: &str) -> Option<RepoGuard> {
-    mutex_for(path).try_lock_owned().ok().map(RepoGuard)
+    if held(path) {
+        return Some(RepoGuard(None));
+    }
+    mutex_for(path).try_lock_owned().ok().map(|g| RepoGuard(Some(g)))
 }
 
 // ── Construcción del comando ───────────────────────────────────────────
@@ -348,6 +374,8 @@ pub struct Opts<'a> {
     pub label: Option<&'a str>,
     /// Ejecuta otra CLI (gh, glab) en lugar de git, con `path` como directorio actual.
     pub program: Option<&'a str>,
+    /// Variables de entorno extra (p. ej. GIT_SEQUENCE_EDITOR para el rebase interactivo).
+    pub env: &'a [(&'a str, &'a str)],
 }
 
 /// Ejecuta git y devuelve stdout/stderr. Falla si git sale con error, se queda sin dar
@@ -364,6 +392,9 @@ pub async fn exec_opts<S: AsRef<str>>(path: Option<&str>, args: &[S], kind: Kind
         None => base(path, kind),
     };
     c.args(&args);
+    for (k, v) in opts.env {
+        c.env(k, v);
+    }
     if kind == Kind::Net && opts.program.is_none() {
         if let Some(ssh) = ssh_command(path).await {
             c.env("GIT_SSH_COMMAND", ssh);
@@ -646,5 +677,16 @@ mod tests {
         assert!(try_lock(p).is_none());
         drop(g);
         assert!(try_lock(p).is_some());
+        // Reentrante dentro de with_lock: la misma tarea no se bloquea; otra sí espera.
+        let d2 = dir.join("kerbero-lock-reentrant");
+        let p2 = d2.to_str().unwrap().to_string();
+        with_lock(&p2, async {
+            let _inner = tokio::time::timeout(std::time::Duration::from_secs(1), lock(&p2)).await.expect("no reentrante");
+            let other = p2.clone();
+            let h = tokio::spawn(async move { try_lock(&other).is_none() });
+            assert!(h.await.unwrap(), "otra tarea no debe obtener el lock");
+        })
+        .await;
+        assert!(try_lock(&p2).is_some());
     }
 }

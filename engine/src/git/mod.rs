@@ -2,6 +2,7 @@
 
 pub mod graph;
 pub mod history;
+pub mod merge;
 pub mod refs;
 pub mod remote;
 pub mod runner;
@@ -55,6 +56,9 @@ pub struct FileChange {
     pub size: Option<u64>,
     /// El archivo pasa por Git LFS (atributo filter=lfs).
     pub lfs: bool,
+    /// Tipo de conflicto (par XY de git): UU ambos modificaron, AA ambos agregaron, DU/UD uno
+    /// borró y el otro modificó, AU/UA uno agregó, DD ambos borraron.
+    pub conflict: Option<String>,
 }
 
 /// Archivos a partir de este tamaño no se muestran como texto en el diff.
@@ -82,7 +86,8 @@ fn change(path: &str, orig: Option<String>, kind: String, xy: &str) -> FileChang
         "?" => (None, Some("?".into())),
         _ => (side(x), side(y)),
     };
-    FileChange { path: path.into(), orig_path: orig, kind, add: None, del: None, staged, unstaged, binary: false, size: None, lfs: false }
+    let conflict = (kind == "U").then(|| xy.to_string());
+    FileChange { path: path.into(), orig_path: orig, kind, add: None, del: None, staged, unstaged, binary: false, size: None, lfs: false, conflict }
 }
 
 #[derive(Serialize, Default)]
@@ -1724,6 +1729,235 @@ mod tests {
             .collect();
         assert!(squash(p, &all, "x", false).await.is_err(), "incluye el primer commit");
         assert!(squash(p, &[all[1].clone()], "x", false).await.is_err(), "uno solo");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Repo con conflicto preparado: main y "otra" cambian la misma línea de a.txt.
+    fn conflicting(name: &str) -> PathBuf {
+        let d = repo(name);
+        sh(&d, &["switch", "-qc", "otra"]);
+        std::fs::write(d.join("a.txt"), "otra\n").unwrap();
+        sh(&d, &["commit", "-qam", "otra"]);
+        sh(&d, &["switch", "-q", "main"]);
+        std::fs::write(d.join("a.txt"), "main\n").unwrap();
+        sh(&d, &["commit", "-qam", "main"]);
+        d
+    }
+
+    #[tokio::test]
+    async fn merge_predict_and_resolve() {
+        use merge::*;
+        let d = conflicting("mergeres");
+        let p = d.to_str().unwrap();
+        let pr = predict(p, "otra").await.unwrap();
+        assert!(!pr.clean && pr.files == ["a.txt"]);
+        // Sin conflicto (rama que solo agrega un archivo) y avance rápido.
+        sh(&d, &["switch", "-qc", "limpia", "main"]);
+        std::fs::write(d.join("b.txt"), "b\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "b"]);
+        sh(&d, &["switch", "-q", "main"]);
+        let pr = predict(p, "limpia").await.unwrap();
+        assert!(pr.clean && pr.fast_forward);
+        // Merge con conflicto → archivo con XY y tres versiones.
+        assert!(merge(p, "otra", &MergeOpts { mode: "no-ff".into(), ..Default::default() }).await.is_err());
+        let st = status(p).await.unwrap();
+        assert_eq!(st.op_state.as_deref(), Some("merge"));
+        assert_eq!(st.files[0].conflict.as_deref(), Some("UU"));
+        let c = conflict_file(p, "a.txt").await.unwrap();
+        assert_eq!((c.base.as_deref(), c.ours.as_deref(), c.theirs.as_deref()), (Some("base\n"), Some("main\n"), Some("otra\n")));
+        assert!(c.worktree.unwrap().contains("<<<<<<<"));
+        // Marcar como resuelto con marcadores: rechazado; con contenido: OK.
+        assert!(resolve_conflict(p, "a.txt", "mark", None).await.is_err());
+        assert!(resolve_conflict(p, "a.txt", "content", Some("<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n")).await.is_err());
+        resolve_conflict(p, "a.txt", "content", Some("main y otra\n")).await.unwrap();
+        op_action(p, "continue").await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "main y otra\n");
+        assert!(status(p).await.unwrap().op_state.is_none());
+        // Merge sin conflicto en modo squash: deja los cambios preparados.
+        merge(p, "limpia", &MergeOpts { mode: "squash".into(), ..Default::default() }).await.unwrap();
+        assert!(status(p).await.unwrap().files.iter().any(|f| f.path == "b.txt" && f.staged.is_some()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn resolve_with_theirs_on_rebase_and_delete_conflict() {
+        use merge::*;
+        let d = conflicting("rebaseres");
+        let p = d.to_str().unwrap();
+        sh(&d, &["switch", "-q", "otra"]);
+        assert!(rebase(p, "main", &RebaseOpts::default()).await.is_err());
+        let c = conflict_file(p, "a.txt").await.unwrap();
+        assert!(c.ours_label.contains("base"));
+        // En rebase, "theirs" es tu commit (otra).
+        resolve_conflict(p, "a.txt", "theirs", None).await.unwrap();
+        op_action(p, "continue").await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "otra\n");
+        let _ = std::fs::remove_dir_all(&d);
+        // Borrado contra modificación: resolver borrando.
+        let d = repo("delconf");
+        let p = d.to_str().unwrap();
+        sh(&d, &["switch", "-qc", "borra"]);
+        sh(&d, &["rm", "-q", "a.txt"]);
+        sh(&d, &["commit", "-qm", "borra"]);
+        sh(&d, &["switch", "-q", "main"]);
+        std::fs::write(d.join("a.txt"), "cambio\n").unwrap();
+        sh(&d, &["commit", "-qam", "cambio"]);
+        assert!(merge(p, "borra", &MergeOpts::default()).await.is_err());
+        let st = status(p).await.unwrap();
+        assert_eq!(st.files[0].conflict.as_deref(), Some("UD"));
+        resolve_conflict(p, "a.txt", "theirs", None).await.unwrap();
+        op_action(p, "continue").await.unwrap();
+        assert!(!d.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn interactive_rebase_onto_bisect_and_orig() {
+        use merge::*;
+        let d = repo("irebase");
+        let p = d.to_str().unwrap();
+        for n in ["uno", "dos", "tres", "cuatro"] {
+            std::fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            sh(&d, &["add", "."]);
+            sh(&d, &["commit", "-qm", n]);
+        }
+        let plan = rebase_plan(p, "HEAD~4").await.unwrap();
+        assert_eq!(plan.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["uno", "dos", "tres", "cuatro"]);
+        // Reordenar, reword, squash con mensaje, drop.
+        let todo = vec![
+            TodoItem { action: "pick".into(), hash: plan[1].hash.clone(), message: None },
+            TodoItem { action: "reword".into(), hash: plan[0].hash.clone(), message: Some("uno: con 'comillas' y $HOME".into()) },
+            TodoItem { action: "squash".into(), hash: plan[2].hash.clone(), message: Some("uno y tres".into()) },
+            TodoItem { action: "drop".into(), hash: plan[3].hash.clone(), message: None },
+        ];
+        rebase_interactive(p, "HEAD~4", &todo).await.unwrap();
+        let log = StdCommand::new("git").arg("-C").arg(&d).args(["log", "--format=%s"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).lines().collect::<Vec<_>>(), ["uno y tres", "dos", "base"]);
+        assert!(!d.join("cuatro.txt").exists() && d.join("tres.txt").exists());
+        // Plan desfasado: rechazado.
+        assert!(rebase_interactive(p, "HEAD~2", &todo).await.is_err());
+        // rebase --onto: mover "dos" sobre base dejando fuera "uno y tres".
+        sh(&d, &["switch", "-qc", "solo-dos", "HEAD~1"]);
+        rebase_onto(p, "HEAD~1", "HEAD~1").await.unwrap();
+        // Bisect: encuentra el commit malo.
+        sh(&d, &["switch", "-q", "main"]);
+        for n in 1..=6 {
+            std::fs::write(d.join("n.txt"), format!("{n}\n")).unwrap();
+            sh(&d, &["add", "."]);
+            sh(&d, &["commit", "-qm", &format!("n{n}")]);
+        }
+        // "malo" = n.txt >= 4
+        bisect_start(p, "HEAD", "HEAD~6").await.unwrap();
+        let mut culprit = None;
+        for _ in 0..10 {
+            let v: u32 = std::fs::read_to_string(d.join("n.txt")).unwrap_or("0".into()).trim().parse().unwrap_or(0);
+            let out = bisect_mark(p, if v >= 4 { "bad" } else { "good" }).await.unwrap();
+            if out.starts_with("Encontrado") {
+                culprit = Some(out);
+                break;
+            }
+        }
+        let st = bisect_state(p).await.unwrap();
+        assert!(st.active && culprit.is_some());
+        let n4 = StdCommand::new("git").arg("-C").arg(&d).args(["log", "--format=%H", "--grep=^n4$", "main"]).output().unwrap();
+        assert!(culprit.unwrap().contains(String::from_utf8_lossy(&n4.stdout).trim()));
+        op_action(p, "abort").await.unwrap();
+        assert!(!bisect_state(p).await.unwrap().active);
+        // .orig
+        std::fs::write(d.join("x.orig"), "x").unwrap();
+        assert_eq!(orig_files(p).await.unwrap(), ["x.orig"]);
+        assert_eq!(clean_orig(p).await.unwrap(), 1);
+        assert!(!d.join("x.orig").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn undo_and_redo_last_action() {
+        use crate::undo;
+        let d = repo("undo2");
+        let p = d.to_str().unwrap();
+        let head = || String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+        let none = serde_json::json!({});
+        // Commit → deshacer deja los cambios preparados; rehacer vuelve al commit.
+        let before = head();
+        std::fs::write(d.join("a.txt"), "cambio\n").unwrap();
+        let b = undo::before(p, "git.commitIndex", &none).await;
+        work::commit(p, "c", &work::CommitOpts { all: true, ..Default::default() }).await.unwrap();
+        undo::record(p, "git.commitIndex", &none, b).await;
+        let after = head();
+        assert_eq!(undo::info(p).await.undo.as_deref(), Some("commit"));
+        undo::undo(p).await.unwrap();
+        assert_eq!(head(), before);
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "cambio\n");
+        assert_eq!(undo::info(p).await.redo.as_deref(), Some("commit"));
+        undo::redo(p).await.unwrap();
+        assert_eq!(head(), after);
+        // Cambio de rama.
+        sh(&d, &["branch", "otra"]);
+        let b = undo::before(p, "git.switch", &none).await;
+        switch(p, "otra", false).await.unwrap();
+        undo::record(p, "git.switch", &none, b).await;
+        undo::undo(p).await.unwrap();
+        assert_eq!(status(p).await.unwrap().branch.as_deref(), Some("main"));
+        // Borrado de rama.
+        let args = serde_json::json!({ "name": "otra" });
+        let b = undo::before(p, "git.branchDelete", &args).await;
+        refs::delete_branch(p, "otra", true).await.unwrap();
+        undo::record(p, "git.branchDelete", &args, b).await;
+        undo::undo(p).await.unwrap();
+        assert!(refs::refs(p).await.unwrap().branches.iter().any(|b| b.name == "otra"));
+        // Descartar (incluido un archivo nuevo) y recuperar.
+        std::fs::write(d.join("a.txt"), "perdido\n").unwrap();
+        std::fs::write(d.join("nuevo.txt"), "nuevo\n").unwrap();
+        // Otro cambio que NO se descarta: deshacer no debe chocar con él.
+        std::fs::write(d.join("queda.txt"), "queda\n").unwrap();
+        let dargs = serde_json::json!({ "files": ["a.txt", "nuevo.txt"] });
+        let b = undo::before(p, "git.discard", &dargs).await;
+        discard(p, &["a.txt".into(), "nuevo.txt".into()]).await.unwrap();
+        undo::record(p, "git.discard", &dargs, b).await;
+        assert!(!d.join("nuevo.txt").exists());
+        undo::undo(p).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "perdido\n");
+        assert!(d.join("nuevo.txt").exists());
+        assert_eq!(std::fs::read_to_string(d.join("queda.txt")).unwrap(), "queda\n");
+        assert!(undo::info(p).await.redo.is_none(), "rehacer un descarte no se ofrece");
+        // Reset --mixed y --hard (con cambios sin commitear) se deshacen sin perder nada.
+        sh(&d, &["checkout", "-q", "--", "a.txt"]);
+        std::fs::remove_file(d.join("nuevo.txt")).unwrap();
+        std::fs::remove_file(d.join("queda.txt")).unwrap();
+        let tip = head();
+        let margs = serde_json::json!({ "mode": "mixed" });
+        let b = undo::before(p, "git.reset", &margs).await;
+        history::reset(p, "HEAD~1", "mixed").await.unwrap();
+        undo::record(p, "git.reset", &margs, b).await;
+        undo::undo(p).await.unwrap();
+        assert_eq!(head(), tip);
+        assert!(status(p).await.unwrap().files.is_empty());
+        std::fs::write(d.join("a.txt"), "sin commitear\n").unwrap();
+        let hargs = serde_json::json!({ "mode": "hard" });
+        let b = undo::before(p, "git.reset", &hargs).await;
+        history::reset(p, "HEAD~1", "hard").await.unwrap();
+        undo::record(p, "git.reset", &hargs, b).await;
+        undo::undo(p).await.unwrap();
+        assert_eq!(head(), tip);
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "sin commitear\n");
+        sh(&d, &["checkout", "-q", "--", "a.txt"]);
+        // Commit con push: no se ofrece deshacer.
+        let pargs = serde_json::json!({ "push": true });
+        let b = undo::before(p, "git.commitIndex", &pargs).await;
+        std::fs::write(d.join("a.txt"), "y\n").unwrap();
+        work::commit(p, "y", &work::CommitOpts { all: true, ..Default::default() }).await.unwrap();
+        undo::record(p, "git.commitIndex", &pargs, b).await;
+        assert!(undo::info(p).await.undo.is_none());
+        // Si el repo cambió después, no se deshace.
+        let b = undo::before(p, "git.commitIndex", &none).await;
+        std::fs::write(d.join("a.txt"), "x\n").unwrap();
+        work::commit(p, "x", &work::CommitOpts { all: true, ..Default::default() }).await.unwrap();
+        undo::record(p, "git.commitIndex", &none, b).await;
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "por fuera"]);
+        assert!(undo::info(p).await.undo.is_none(), "obsoleto: ya no se ofrece");
+        assert!(undo::undo(p).await.is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

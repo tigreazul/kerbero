@@ -102,3 +102,62 @@ pub async fn commit_message(provider: &str, model: Option<&str>, diff: &str, pro
     }
     Ok(msg)
 }
+
+const MERGE_PROMPT: &str = "Eres un asistente que resuelve conflictos de merge en git. Recibes la versión base \
+(ancestro común) de un archivo, la versión A y la versión B. Devuelve ÚNICAMENTE el contenido final del archivo que \
+combina correctamente los cambios de A y de B respecto a la base: conserva ambos cuando sean compatibles y, si se \
+contradicen, elige la opción más coherente con el resto del código. Sin marcadores de conflicto, sin comentarios \
+nuevos sobre la fusión, sin explicaciones y sin bloques de código: solo el texto del archivo.";
+
+/// Propone el contenido resuelto de un archivo en conflicto.
+pub async fn resolve_conflict(
+    provider: &str,
+    model: Option<&str>,
+    file: &str,
+    base: &str,
+    a: (&str, &str),
+    b: (&str, &str),
+) -> Result<String> {
+    const MAX: usize = 60_000;
+    if base.len() + a.1.len() + b.1.len() > 3 * MAX {
+        bail!("el archivo es demasiado grande para resolverlo con IA");
+    }
+    let input = format!(
+        "Archivo: {file}\n\n===== BASE =====\n{base}\n===== A: {} =====\n{}\n===== B: {} =====\n{}\n===== FIN =====",
+        a.0, a.1, b.0, b.1
+    );
+    let raw = match provider {
+        "claude" => {
+            let mut c = Command::new("claude");
+            c.args(["-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands"]);
+            c.args(["--system-prompt", MERGE_PROMPT]);
+            c.args(["--model", model.unwrap_or("sonnet")]);
+            run_cli(c, &input).await?
+        }
+        "codex" => {
+            let mut c = Command::new("codex");
+            c.args(["exec", "--skip-git-repo-check", "-"]);
+            run_cli(c, &format!("{MERGE_PROMPT}\n\n{input}")).await?
+        }
+        "ollama" => {
+            let model = model.ok_or_else(|| anyhow!("elige un modelo de Ollama en Ajustes"))?;
+            let mut c = Command::new("ollama");
+            c.args(["run", model]);
+            run_cli(c, &format!("{MERGE_PROMPT}\n\n{input}")).await?
+        }
+        other => bail!("proveedor desconocido: {other}"),
+    };
+    // Solo se quitan cercos de código si vinieron; el resto se respeta tal cual.
+    let t = raw.trim_end_matches('\n');
+    let t = match t.strip_prefix("```") {
+        Some(rest) => rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest).trim_end().strip_suffix("```").unwrap_or(rest).to_string(),
+        None => t.to_string(),
+    };
+    if t.trim().is_empty() {
+        bail!("el proveedor devolvió una respuesta vacía");
+    }
+    if t.contains("<<<<<<< ") || t.contains(">>>>>>> ") {
+        bail!("la propuesta todavía tiene marcadores de conflicto");
+    }
+    Ok(format!("{}\n", t.trim_end_matches('\n')))
+}

@@ -25,6 +25,10 @@ type Props = {
   dirty: number
   onShowCommit: (hash: string) => void
   onCompare: (a: string, b?: string) => void
+  /** Rebase interactivo de los commits posteriores a `base`. */
+  onInteractive?: (base: string) => void
+  /** Empieza un bisect con `good` como último commit bueno y HEAD como malo. */
+  onBisect?: (good: string) => void
 }
 
 /** Fila de commit (no WIP): con todos los campos de LogEntry. */
@@ -556,7 +560,7 @@ function squashBlock(rows: CRow[]): string | null {
 
 // ───────────────────────── componente ─────────────────────────
 
-export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare }: Props) {
+export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare, onInteractive, onBisect }: Props) {
   const toast = useStore((s) => s.toast)
 
   // Filtros
@@ -822,7 +826,13 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare 
             run: () => void reset(r, m.mode)
           }))
         },
-        { key: 'cmp', label: 'Comparar con HEAD', disabled: r.head, run: () => onCompare(r.hash, 'HEAD') }
+        { key: 'cmp', label: 'Comparar con HEAD', disabled: r.head, run: () => onCompare(r.hash, 'HEAD') },
+        ...(onInteractive
+          ? [{ key: 'irebase', label: 'Rebase interactivo desde aquí…', hint: 'Reordenar, unir, renombrar o quitar los commits posteriores', disabled: busy || r.head, run: () => onInteractive(r.hash!) }]
+          : []),
+        ...(onBisect
+          ? [{ key: 'bisect', label: 'Buscar el commit que rompió algo (bisect)…', hint: 'Este commit funcionaba; HEAD falla', disabled: busy || r.head, run: () => onBisect(r.hash!) }]
+          : [])
       ]
     }
     const block = squashBlock(selRows)

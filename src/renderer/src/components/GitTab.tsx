@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import type { GitStatus, Project } from '@shared/types'
+import type { BisectState, GitStatus, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
 import { runInTerminal } from '../lib/terminals'
@@ -11,7 +11,10 @@ import type { RunGit } from './GitToolbar'
 import DiffViewer from './DiffViewer'
 import { DiffPane, type Picked, StagingLists } from './GitChanges'
 import GitBranches from './GitBranches'
+import ConflictResolver from './ConflictResolver'
 import GitCompare from './GitCompare'
+import InteractiveRebase from './InteractiveRebase'
+import { MergeDialog, RebaseDialog } from './MergeRebaseDialog'
 import GitGraph from './GitGraph'
 import GitFileView from './GitFileView'
 import GitHistory from './GitHistory'
@@ -32,6 +35,7 @@ function lastFailed(repo: string): string | null {
 
 /** Diff de un archivo local con acciones por hunk y por línea (preparar, quitar, descartar). */
 function ChangesDiff({ p, picked, files, run, busy }: { p: Project; picked: Picked | null; files: GitStatus['files']; run: RunGit; busy: boolean }) {
+  const { provider, model } = useProvider()
   const f = picked ? files.find((x) => x.path === picked.path) : undefined
   // Los archivos nuevos sin seguimiento no tienen diff: se muestra su contenido.
   const untracked = picked?.side === 'unstaged' && f?.unstaged === '?'
@@ -49,6 +53,8 @@ function ChangesDiff({ p, picked, files, run, busy }: { p: Project; picked: Pick
       }),
     enabled: !!picked && !untracked
   })
+  // Archivo en conflicto: resolutor de tres paneles en lugar del diff.
+  if (f?.kind === 'U') return <ConflictResolver key={f.path} p={p} file={f.path} run={run} busy={busy} provider={provider} model={model} />
   if (!picked || untracked) return <DiffPane projectId={p.id} picked={picked} />
   return (
     <DiffViewer
@@ -68,6 +74,70 @@ function ChangesDiff({ p, picked, files, run, busy }: { p: Project; picked: Pick
       onApply={(patch, mode, label) => run('git.applyPatch', { patch, cached: mode.cached, reverse: mode.reverse }, label)}
       emptyText="Sin diferencias de texto"
     />
+  )
+}
+
+/** Estado del bisect: commit a probar, cuántos quedan, culpable y marcas bueno/malo/omitir. */
+function BisectInfo({ p, run, busy }: { p: Project; run: RunGit; busy: boolean }) {
+  const q = useQuery({ queryKey: ['git', p.id, 'bisect'], queryFn: () => rpc<BisectState>('git.bisectState', { projectId: p.id }) })
+  const b = q.data
+  if (!b?.active) return null
+  if (b.culprit) {
+    return (
+      <div className="text-[12.5px] leading-relaxed text-sub">
+        Encontrado: <span className="font-mono font-semibold text-ink">{b.culprit.slice(0, 10)}</span> es el primer commit malo.
+        Termina el bisect para volver a tu rama.
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2 text-[12.5px] leading-relaxed text-sub">
+      <div>
+        Prueba este commit (tu proyecto ya está en él):{' '}
+        <span className="font-mono text-ink">{b.current?.slice(0, 10)}</span> {b.currentSubject}
+        {b.remaining != null && <span className="text-muted"> · quedan ~{b.remaining} por probar</span>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy} onClick={() => run('git.bisectMark', { mark: 'good' }, 'Marcado como bueno')}>
+          Funciona (bueno)
+        </Button>
+        <Button size="sm" variant="danger" disabled={busy} onClick={() => run('git.bisectMark', { mark: 'bad' }, 'Marcado como malo')}>
+          Falla (malo)
+        </Button>
+        <Button size="sm" disabled={busy} onClick={() => run('git.bisectMark', { mark: 'skip' }, 'Commit omitido')}>
+          No se puede probar (omitir)
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** Archivos .orig que dejan las herramientas de merge externas, con opción de borrarlos. */
+function OrigFiles({ p, run, busy }: { p: Project; run: RunGit; busy: boolean }) {
+  const q = useQuery({ queryKey: ['git', p.id, 'origFiles'], queryFn: () => rpc<string[]>('git.origFiles', { projectId: p.id }) })
+  const n = q.data?.length ?? 0
+  if (!n) return null
+  return (
+    <div className="flex items-center gap-2 border-b border-line-soft px-2.5 py-1.5 text-[12px] text-muted">
+      <span className="flex-1" title={q.data!.join('\n')}>
+        {n} archivo(s) .orig de herramientas de merge
+      </span>
+      <Button
+        size="sm"
+        disabled={busy}
+        onClick={async () => {
+          const ok = await window.kerbero.confirm({
+            message: `¿Borrar ${n} archivo(s) .orig?`,
+            detail: q.data!.join('\n'),
+            confirmLabel: 'Borrar',
+            danger: true
+          })
+          if (ok) run('git.cleanOrig', undefined, 'Archivos .orig borrados')
+        }}
+      >
+        Borrar
+      </Button>
+    </div>
   )
 }
 
@@ -111,6 +181,10 @@ export default function GitTab({ project: p }: { project: Project }) {
   const [fileView, setFileView] = useState<{ file: string; rev?: string; from: GitView } | null>(null)
   const [cmp, setCmp] = useState<{ a?: string; b?: string; n: number }>({ n: 0 })
   const [focus, setFocus] = useState<{ hash: string; n: number } | null>(null)
+  // Diálogos de merge, rebase y rebase interactivo.
+  const [dialog, setDialog] = useState<
+    { kind: 'merge'; target: string } | { kind: 'rebase' | 'onto'; onto: string } | { kind: 'interactive'; base: string } | null
+  >(null)
   // Historial queda montado (oculto) al ir a un archivo o a Comparar: conserva filtros y selección.
   const [historyMounted, setHistoryMounted] = useState(view === 'historial')
   const [graphMounted, setGraphMounted] = useState(view === 'grafo')
@@ -289,13 +363,15 @@ export default function GitTab({ project: p }: { project: Project }) {
               {OP_LABEL[op] ?? op} en curso
               {conflicts > 0 && ` · ${conflicts} archivo(s) en conflicto`}
             </div>
-            <div className="text-[12.5px] leading-relaxed text-sub">
-              {op === 'bisect'
-                ? 'Marca los commits buenos y malos desde la terminal. Aquí puedes terminar el bisect.'
-                : conflicts > 0
-                  ? 'Resuelve los conflictos en tu editor y márcalos con git add (o usa la terminal); después continúa. Mientras tanto el commit normal está desactivado.'
+            {op === 'bisect' ? (
+              <BisectInfo p={p} run={runGit} busy={busy} />
+            ) : (
+              <div className="text-[12.5px] leading-relaxed text-sub">
+                {conflicts > 0
+                  ? 'Resuelve cada archivo en conflicto en Cambios (al elegirlo se abre el resolutor) o en tu editor; después continúa. Mientras tanto el commit normal está desactivado.'
                   : 'No quedan conflictos: puedes continuar. Mientras tanto el commit normal está desactivado.'}
-            </div>
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               {op !== 'bisect' && (
                 <Button
@@ -362,7 +438,10 @@ export default function GitTab({ project: p }: { project: Project }) {
                   Árbol de trabajo limpio
                 </div>
               ) : (
-                <StagingLists p={p} files={files} picked={picked} setPicked={setPicked} run={runGit} busy={busy} onOpenFile={(f) => openFile(f)} />
+                <>
+                  <OrigFiles p={p} run={runGit} busy={busy} />
+                  <StagingLists p={p} files={files} picked={picked} setPicked={setPicked} run={runGit} busy={busy} onOpenFile={(f) => openFile(f)} />
+                </>
               )}
             </div>
             <GitCommitBox p={p} st={st} files={files} busy={busy} setBusy={setCommitting} run={runGit} />
@@ -378,6 +457,8 @@ export default function GitTab({ project: p }: { project: Project }) {
             p={p}
             run={runGit}
             busy={busy}
+            onMerge={(target) => setDialog({ kind: 'merge', target })}
+            onRebase={(onto, mode) => setDialog({ kind: mode, onto })}
             onShowCommit={(h) => {
               setFocus({ hash: h, n: (focus?.n ?? 0) + 1 })
               set({ gitView: 'historial' })
@@ -428,6 +509,15 @@ export default function GitTab({ project: p }: { project: Project }) {
             run={runGit}
             busy={busy}
             dirty={files.length}
+            onInteractive={(base) => setDialog({ kind: 'interactive', base })}
+            onBisect={async (good) => {
+              const ok = await window.kerbero.confirm({
+                message: '¿Buscar con bisect el commit que rompió algo?',
+                detail: `Se toma ${good.slice(0, 10)} como bueno y HEAD como malo. Kerbero irá cambiando tu proyecto a commits intermedios para que los pruebes y marques cada uno como bueno o malo. Al terminar vuelve a tu rama.`,
+                confirmLabel: 'Empezar bisect'
+              })
+              if (ok) runGit('git.bisectStart', { bad: 'HEAD', good }, 'Bisect iniciado: prueba el commit actual')
+            }}
             onShowCommit={(h) => {
               setFocus({ hash: h, n: (focus?.n ?? 0) + 1 })
               set({ gitView: 'historial' })
@@ -439,6 +529,13 @@ export default function GitTab({ project: p }: { project: Project }) {
           />
         </div>
       )}
+      {dialog?.kind === 'merge' && (
+        <MergeDialog p={p} target={dialog.target} current={st?.branch ?? null} run={runGit} onClose={() => setDialog(null)} />
+      )}
+      {(dialog?.kind === 'rebase' || dialog?.kind === 'onto') && (
+        <RebaseDialog p={p} onto={dialog.onto} current={st?.branch ?? null} run={runGit} mode={dialog.kind} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === 'interactive' && <InteractiveRebase p={p} base={dialog.base} run={runGit} onClose={() => setDialog(null)} />}
       {historyMounted && (
         <div className={`min-h-0 flex-1 border-t border-line ${view === 'historial' ? 'flex' : 'hidden'}`}>
           <GitHistory

@@ -57,6 +57,8 @@ export interface FileChange {
   /** Bytes en disco, solo si el archivo es grande (≥ 1 MB). */
   size: number | null
   lfs: boolean
+  /** Tipo de conflicto (UU, AA, DU, UD, AU, UA, DD) si está en conflicto. */
+  conflict: string | null
 }
 
 export interface CommitInfo {
@@ -456,4 +458,60 @@ export interface GraphQuery {
   firstParent?: boolean
   author?: string
   wip?: boolean
+}
+
+// ── Merge, rebase y conflictos (Fase 6) ────────────────────────────────
+
+export interface MergePrediction {
+  clean: boolean
+  files: string[]
+  upToDate: boolean
+  fastForward: boolean
+}
+
+export interface ConflictFile {
+  path: string
+  /** UU, AA, DU, UD, AU, UA, DD */
+  kind: string
+  base: string | null
+  ours: string | null
+  theirs: string | null
+  /** Archivo en disco con marcadores, si existe. */
+  worktree: string | null
+  binary: boolean
+  /** Submódulo en conflicto: solo se elige un lado. */
+  submodule: boolean
+  /** El texto no es UTF-8 válido: editarlo aquí lo corrompería. */
+  lossy: boolean
+  oursLabel: string
+  theirsLabel: string
+}
+
+export interface PlanCommit {
+  hash: string
+  short: string
+  subject: string
+  message: string
+}
+
+export type TodoAction = 'pick' | 'reword' | 'squash' | 'fixup' | 'drop'
+
+export interface TodoItem {
+  action: TodoAction
+  hash: string
+  message?: string
+}
+
+export interface BisectState {
+  active: boolean
+  current: string | null
+  currentSubject: string | null
+  remaining: number | null
+  culprit: string | null
+  log: string[]
+}
+
+export interface UndoInfo {
+  undo: string | null
+  redo: string | null
 }

@@ -8,6 +8,7 @@ mod gitbg;
 mod pty;
 mod resources;
 mod scanner;
+mod undo;
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -181,7 +182,34 @@ async fn refresh(ctx: &Ctx, id: i64, path: &str) -> Result<Value> {
     Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
 }
 
+/// Envuelve los métodos deshacibles: guarda el estado de antes y, si salen bien, la acción.
 async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
+    // Continuar u omitir una operación mueve HEAD sin registrarse: lo guardado queda obsoleto.
+    if matches!(method, "git.opAction" | "git.bulk" | "git.fetch" | "git.stashApply" | "git.applyPatch") {
+        if let Ok((_, path)) = project_path(ctx, &p).await {
+            undo::invalidate(&path);
+        }
+    }
+    if undo::label(method).is_none() {
+        return dispatch_inner(ctx, method, p).await;
+    }
+    let Ok((_, path)) = project_path(ctx, &p).await else {
+        return dispatch_inner(ctx, method, p).await;
+    };
+    // Estado previo, operación y registro con el lock del repo tomado todo el tramo: otra
+    // operación no puede colarse entre medio y quedar incluida en el «deshacer».
+    git::runner::with_lock(&path, async {
+        let before = undo::before(&path, method, &p).await;
+        let res = dispatch_inner(ctx, method, p.clone()).await;
+        if res.is_ok() {
+            undo::record(&path, method, &p, before).await;
+        }
+        res
+    })
+    .await
+}
+
+async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
     match method {
         "app.info" => {
             let saved = gitbg::prefs(ctx).await.git_path;
@@ -555,6 +583,78 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
                     let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
                     git::history::apply_patch(&path, &p_str(&p, "patch")?, flag("cached"), flag("reverse")).await
                 }
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.undoInfo" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(undo::info(&path).await)?)
+        }
+        "git.undo" | "git.redo" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = if method == "git.undo" { undo::undo(&path).await } else { undo::redo(&path).await };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.predict" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::merge::predict(&path, &p_str(&p, "rev")?).await?)?)
+        }
+        "git.conflictFile" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::merge::conflict_file(&path, &p_str(&p, "file")?).await?)?)
+        }
+        "git.origFiles" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::merge::orig_files(&path).await?))
+        }
+        "git.rebasePlan" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::merge::rebase_plan(&path, &p_str(&p, "base")?).await?)?)
+        }
+        "git.bisectState" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::merge::bisect_state(&path).await?)?)
+        }
+        "ai.resolveConflict" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let c = git::merge::conflict_file(&path, &p_str(&p, "file")?).await?;
+            if c.binary {
+                bail!("archivo binario: elige una de las dos versiones");
+            }
+            let model = p.get("model").and_then(Value::as_str).map(str::to_string);
+            Ok(json!(
+                ai::resolve_conflict(
+                    &p_str(&p, "provider")?,
+                    model.as_deref(),
+                    &c.path,
+                    c.base.as_deref().unwrap_or(""),
+                    (&c.ours_label, c.ours.as_deref().unwrap_or("")),
+                    (&c.theirs_label, c.theirs.as_deref().unwrap_or("")),
+                )
+                .await?
+            ))
+        }
+        "git.merge" | "git.rebase" | "git.rebaseOnto" | "git.rebaseInteractive" | "git.resolveConflict" | "git.cleanOrig"
+        | "git.bisectStart" | "git.bisectMark" => {
+            use git::merge as m;
+            let (id, path) = project_path(ctx, &p).await?;
+            let s = |k: &str| p_str(&p, k);
+            let out = match method {
+                "git.merge" => m::merge(&path, &s("rev")?, &serde_json::from_value(p.clone())?).await,
+                "git.rebase" => m::rebase(&path, &s("onto")?, &serde_json::from_value(p.clone())?).await,
+                "git.rebaseOnto" => m::rebase_onto(&path, &s("newBase")?, &s("upstream")?).await,
+                "git.rebaseInteractive" => {
+                    let todo: Vec<m::TodoItem> = serde_json::from_value(p.get("todo").cloned().unwrap_or(json!([])))?;
+                    m::rebase_interactive(&path, &s("base")?, &todo).await
+                }
+                "git.resolveConflict" => {
+                    m::resolve_conflict(&path, &s("file")?, &s("how")?, p.get("content").and_then(Value::as_str)).await
+                }
+                "git.cleanOrig" => m::clean_orig(&path).await.map(|n| format!("{n} archivo(s) .orig borrados")),
+                "git.bisectStart" => m::bisect_start(&path, &s("bad")?, &s("good")?).await,
+                _ => m::bisect_mark(&path, &s("mark")?).await,
             };
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ExternalLink, GitBranch } from 'lucide-react'
+import { ChevronDown, ExternalLink, GitBranch, Redo2, Undo2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import type { GitRemote, GitStatus, Project, PullMode } from '@shared/types'
+import type { GitRemote, GitStatus, Project, PullMode, UndoInfo } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
 import { PULL_LABEL, useGitPrefs } from '../lib/git'
 import { useStore } from '../lib/store'
@@ -167,6 +167,8 @@ export default function GitToolbar({
     enabled: menu === 'branch'
   })
   const remotes = useQuery({ queryKey: ['git', p.id, 'remotes'], queryFn: () => rpc<GitRemote[]>('git.remotes', { projectId: p.id }) })
+  // Última acción deshacible (commit, reset, merge, rebase, cambio de rama, borrado, descarte…).
+  const undo = useQuery({ queryKey: ['git', p.id, 'undoInfo'], queryFn: () => rpc<UndoInfo>('git.undoInfo', { projectId: p.id }) })
   const mode: PullMode = prefs.data?.pullMode ?? 'ff-only'
   const autostash = prefs.data?.autostash ?? true
   const hasRemote = (remotes.data?.length ?? 0) > 0
@@ -233,6 +235,24 @@ export default function GitToolbar({
         )}
         <span className="flex-1" />
 
+        <Button
+          size="sm"
+          disabled={busy || !!st?.opState || !undo.data?.undo}
+          aria-label="Deshacer"
+          title={undo.data?.undo ? `Deshacer: ${undo.data.undo}` : 'Nada que deshacer'}
+          onClick={() => run('git.undo', undefined, `Deshecho: ${undo.data?.undo ?? ''}`)}
+        >
+          <Undo2 size={13} />
+        </Button>
+        <Button
+          size="sm"
+          disabled={busy || !!st?.opState || !undo.data?.redo}
+          aria-label="Rehacer"
+          title={undo.data?.redo ? `Rehacer: ${undo.data.redo}` : 'Nada que rehacer'}
+          onClick={() => run('git.redo', undefined, `Rehecho: ${undo.data?.redo ?? ''}`)}
+        >
+          <Redo2 size={13} />
+        </Button>
         <Button size="sm" disabled={busy || !hasRemote} title="Traer cambios de todos los remotos (sin tocar tu rama)" onClick={() => run('git.fetch', undefined, 'Fetch completado')}>
           Fetch
         </Button>
