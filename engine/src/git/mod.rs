@@ -2,7 +2,9 @@
 
 pub mod aictx;
 pub mod compose;
+pub mod extras;
 pub mod graph;
+pub mod lfs;
 pub mod history;
 pub mod merge;
 pub mod refs;
@@ -106,6 +108,12 @@ pub struct Status {
     /// Antigüedad en segundos de un `index.lock` que parece huérfano: tiene más de
     /// `STALE_LOCK_SECS` y ningún proceso git trabaja en el repo.
     pub index_lock_age: Option<i64>,
+    /// Clon superficial (historia incompleta).
+    pub shallow: bool,
+    /// Tiene submódulos (.gitmodules).
+    pub has_submodules: bool,
+    /// Declara patrones de Git LFS en .gitattributes.
+    pub uses_lfs: bool,
     #[serde(skip)]
     pub paths: Option<RepoPaths>,
 }
@@ -312,6 +320,9 @@ pub async fn status(path: &str) -> Result<Status> {
 
     if let Some(p) = repo_paths(path).await {
         st.op_state = op_state_in(&p.git_dir).map(str::to_string);
+        st.shallow = p.common_dir.join("shallow").exists();
+        st.has_submodules = Path::new(path).join(".gitmodules").exists();
+        st.uses_lfs = std::fs::read_to_string(Path::new(path).join(".gitattributes")).is_ok_and(|t| t.contains("filter=lfs"));
         st.index_lock_age = stale_lock_age(path, &p.git_dir, false).await;
         st.paths = Some(p);
     }
@@ -639,17 +650,80 @@ pub async fn fetch(path: &str, auto: bool) -> Result<String> {
     net(path, &args).await
 }
 
-pub async fn init(path: &str) -> Result<String> {
+/// `git init` con la rama inicial elegida (por defecto `main`, no la de la configuración global).
+pub async fn init_with(path: &str, branch: Option<&str>) -> Result<String> {
+    let b = branch.map(str::trim).filter(|b| !b.is_empty()).unwrap_or("main");
+    valid_branch(b).await?;
     let _g = lock(path).await;
-    write(path, &["init"]).await
+    write(path, &["init", "-b", b]).await
+}
+
+pub async fn valid_branch(b: &str) -> Result<()> {
+    if b.starts_with('-') || b.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("nombre de rama inválido: {b}");
+    }
+    let ok = tokio::process::Command::new(runner::git_program())
+        .args(["check-ref-format", "--branch", b])
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        bail!("nombre de rama inválido: {b}");
+    }
+    Ok(())
+}
+
+/// Primer commit de un proyecto nuevo: README.md (si no existe) y lo que ya haya (.gitignore).
+pub async fn first_commit(path: &str, title: &str, description: &str) -> Result<String> {
+    let readme = Path::new(path).join("README.md");
+    if !readme.exists() {
+        let mut t = format!("# {}\n", title.trim());
+        if !description.trim().is_empty() {
+            t.push_str(&format!("\n{}\n", description.trim()));
+        }
+        std::fs::write(&readme, t)?;
+    }
+    let _g = lock(path).await;
+    write(path, &["add", "-A"]).await?;
+    write(path, &["commit", "-q", "-m", "chore: commit inicial"]).await
+}
+
+#[derive(serde::Deserialize, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloneOpts {
+    /// Solo los últimos N commits (clon superficial).
+    pub depth: Option<u32>,
+    pub branch: Option<String>,
+    pub single_branch: bool,
+    pub recurse_submodules: bool,
 }
 
 /// Clona un repositorio. Solo transportes conocidos: `ext::` y similares pueden ejecutar comandos.
-pub async fn clone(url: &str, dest: &str) -> Result<String> {
+pub async fn clone_with(url: &str, dest: &str, o: &CloneOpts) -> Result<String> {
     if !remote::valid_url(url) {
         bail!("URL de repositorio no admitida");
     }
-    let args = ["-c", "protocol.ext.allow=never", "clone", "--progress", "--", url, dest];
+    let mut args: Vec<String> = ["-c", "protocol.ext.allow=never", "clone", "--progress"].map(String::from).to_vec();
+    let mut url = url.to_string();
+    if let Some(d) = o.depth.filter(|d| *d > 0) {
+        // Con rutas locales git ignora --depth: se pasa como URL file://.
+        if url.starts_with('/') {
+            url = format!("file://{url}");
+        }
+        args.push(format!("--depth={d}"));
+    }
+    if let Some(b) = o.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        valid_branch(b).await?;
+        args.push(format!("--branch={b}"));
+    }
+    if o.single_branch {
+        args.push("--single-branch".into());
+    }
+    if o.recurse_submodules {
+        args.push("--recurse-submodules".into());
+    }
+    args.extend(["--".into(), url, dest.to_string()]);
     let opts = runner::Opts { label: Some(dest), ..Default::default() };
     match runner::exec_opts(None, &args, Kind::Net, opts).await {
         Ok(o) => Ok(runner::clean(&o.stderr)),
@@ -2273,5 +2347,220 @@ mod tests {
         let st = read(p, &["status", "--porcelain"]).await.unwrap();
         assert!(st.contains("D  keep.txt"), "{st}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn phase9_repo_features() {
+        use extras::*;
+        // Submódulo con un commit que no está en ningún remoto.
+        let sub = repo("p9sub");
+        let d = repo("p9main");
+        let p = d.to_str().unwrap();
+        sh(&d, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.to_str().unwrap(), "libs/sub"]);
+        sh(&d, &["commit", "-qm", "agrega submódulo"]);
+        let st = status(p).await.unwrap();
+        assert!(st.has_submodules);
+        let list = submodules(p).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].path.as_str(), list[0].state.as_str()), ("libs/sub", "ok"));
+        let inner = d.join("libs/sub");
+        std::fs::write(inner.join("n.txt"), "n\n").unwrap();
+        sh(&inner, &["add", "."]);
+        sh(&inner, &["commit", "-qm", "local"]);
+        let list = submodules(p).await.unwrap();
+        assert_eq!(list[0].state, "modified");
+        assert!(list[0].unpushed, "commit del submódulo sin publicar");
+        sh(&d, &["add", "libs/sub"]);
+        assert!(submodule_log(p, "libs/sub", true).await.unwrap().contains("> local"));
+        assert!(submodule_log(p, "../fuera", true).await.is_err());
+
+        // Imágenes: HEAD contra árbol de trabajo y contra lo preparado.
+        std::fs::write(d.join("logo.png"), [137u8, 80, 78, 71, 1]).unwrap();
+        sh(&d, &["add", "logo.png"]);
+        sh(&d, &["commit", "-qm", "logo"]);
+        std::fs::write(d.join("logo.png"), [137u8, 80, 78, 71, 2, 2]).unwrap();
+        let ip = image_pair(p, "logo.png", None, None, None, false).await.unwrap();
+        assert_eq!((ip.old.as_ref().unwrap().bytes, ip.new.as_ref().unwrap().bytes), (5, 6));
+        assert!(ip.old.unwrap().data_url.starts_with("data:image/png;base64,"));
+        let ip = image_pair(p, "logo.png", None, None, None, true).await.unwrap();
+        assert_eq!(ip.new.unwrap().bytes, 5, "lo preparado todavía es el de HEAD");
+        let head = read(p, &["rev-parse", "HEAD"]).await.unwrap();
+        let ip = image_pair(p, "logo.png", None, None, Some(head.trim()), false).await.unwrap();
+        assert!(ip.old.is_none() && ip.new.is_some(), "commit que lo agregó");
+        assert!(image_pair(p, "a.txt", None, None, None, false).await.is_err());
+        sh(&d, &["checkout", "-q", "--", "logo.png"]);
+
+        // Patches: exportar dos commits, deshacerlos y volver a aplicarlos con am.
+        sh(&d, &["reset", "-q", "HEAD"]);
+        for n in ["uno", "dos"] {
+            std::fs::write(d.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+            sh(&d, &["add", "."]);
+            sh(&d, &["commit", "-qm", n]);
+        }
+        let revs = vec!["HEAD".to_string(), "HEAD~1".to_string()];
+        let patch = format_patch(p, &revs).await.unwrap();
+        assert!(is_mail_patch(&patch));
+        assert!(patch.find("Subject: [PATCH] uno").unwrap() < patch.find("Subject: [PATCH] dos").unwrap(), "en orden de historia");
+        sh(&d, &["reset", "-q", "--hard", "HEAD~2"]);
+        apply_patch_text(p, &patch, true, false, false, true).await.unwrap();
+        apply_patch_text(p, &patch, true, false, true, false).await.unwrap();
+        assert_eq!(read(p, &["log", "-2", "--format=%s"]).await.unwrap().lines().collect::<Vec<_>>(), ["dos", "uno"]);
+        // Diff simple: se aplica al árbol (y con check no toca nada).
+        std::fs::write(d.join("uno.txt"), "uno cambiado\n").unwrap();
+        let dp = diff_patch(p, false, &[]).await.unwrap();
+        sh(&d, &["checkout", "-q", "--", "uno.txt"]);
+        assert!(apply_patch_text(p, &dp, true, false, false, false).await.is_err(), "no es de commits");
+        apply_patch_text(p, &dp, false, false, false, true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("uno.txt")).unwrap(), "uno\n");
+        apply_patch_text(p, &dp, false, true, false, false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("uno.txt")).unwrap(), "uno cambiado\n");
+        assert!(read(p, &["diff", "--cached", "--quiet"]).await.is_err(), "con index queda preparado");
+        assert!(apply_patch_text(p, "basura", false, false, false, false).await.is_err());
+
+        // Clon superficial (file:// para que respete --depth) y traer la historia completa.
+        let dest = d.with_extension("clon");
+        let _ = std::fs::remove_dir_all(&dest);
+        let url = format!("file://{}", d.display());
+        clone_with(&url, dest.to_str().unwrap(), &CloneOpts { depth: Some(1), ..Default::default() }).await.unwrap();
+        let c = dest.to_str().unwrap();
+        assert!(is_shallow(c).await);
+        assert!(status(c).await.unwrap().shallow);
+        unshallow(c).await.unwrap();
+        assert!(!is_shallow(c).await);
+        assert!(unshallow(c).await.is_err());
+        assert!(clone_with(&url, "/tmp/x", &CloneOpts { branch: Some("--upload-pack=x".into()), ..Default::default() }).await.is_err());
+
+        // init con rama elegida y primer commit.
+        let n = d.with_extension("nuevo");
+        let _ = std::fs::remove_dir_all(&n);
+        std::fs::create_dir_all(&n).unwrap();
+        let np = n.to_str().unwrap();
+        init_with(np, Some("trunk")).await.unwrap();
+        sh(&n, &["config", "user.name", "t"]);
+        sh(&n, &["config", "user.email", "t@t"]);
+        first_commit(np, "Mi app", "Una app").await.unwrap();
+        assert_eq!(read(np, &["branch", "--show-current"]).await.unwrap().trim(), "trunk");
+        assert_eq!(std::fs::read_to_string(n.join("README.md")).unwrap(), "# Mi app\n\nUna app\n");
+        assert!(init_with(np, Some("mala rama")).await.is_err());
+        for x in [&d, &sub, &dest, &n] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn phase9_review_fixes() {
+        use extras::*;
+        let d = repo("p9fix");
+        let p = d.to_str().unwrap();
+        // Merge: no se exporta como patch; el orden sigue la historia aunque se pida al revés.
+        sh(&d, &["switch", "-qc", "lado"]);
+        std::fs::write(d.join("l.txt"), "l\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "lado"]);
+        sh(&d, &["switch", "-q", "main"]);
+        for n in ["primero", "segundo"] {
+            std::fs::write(d.join(format!("{n}.txt")), "x\n").unwrap();
+            sh(&d, &["add", "."]);
+            sh(&d, &["commit", "-qm", n]);
+        }
+        let primero = read(p, &["rev-parse", "HEAD~1"]).await.unwrap().trim().to_string();
+        let segundo = read(p, &["rev-parse", "HEAD"]).await.unwrap().trim().to_string();
+        let pt = format_patch(p, &[segundo.clone(), primero.clone()]).await.unwrap();
+        assert!(pt.find("] primero").unwrap() < pt.find("] segundo").unwrap());
+        sh(&d, &["merge", "-q", "--no-ff", "-m", "une", "lado"]);
+        assert!(format_patch(p, &["HEAD".into()]).await.is_err(), "merge rechazado");
+        // Sin preparar incluye los archivos nuevos; un patch con BOM se acepta.
+        std::fs::write(d.join("nuevo.txt"), "nuevo\n").unwrap();
+        let dp = diff_patch(p, false, &[]).await.unwrap();
+        assert!(dp.contains("nuevo.txt") && dp.contains("+nuevo"));
+        std::fs::remove_file(d.join("nuevo.txt")).unwrap();
+        apply_patch_text(p, &format!("\u{feff}{dp}"), false, false, true, false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("nuevo.txt")).unwrap(), "nuevo\n");
+        assert!(read(p, &["diff", "--cached", "--quiet"]).await.is_ok(), "--3way sin índice no prepara");
+        std::fs::remove_file(d.join("nuevo.txt")).unwrap();
+        // am con check exige árbol limpio.
+        std::fs::write(d.join("primero.txt"), "sucio\n").unwrap();
+        assert!(apply_patch_text(p, &pt, true, false, false, true).await.is_err());
+        sh(&d, &["checkout", "-q", "--", "primero.txt"]);
+        // Imagen: un enlace simbólico no se sigue; un puntero LFS no es la imagen.
+        std::os::unix::fs::symlink("/etc/hosts", d.join("x.png")).unwrap();
+        let ip = image_pair(p, "x.png", None, None, None, false).await.unwrap();
+        assert!(ip.new.is_none());
+        std::fs::remove_file(d.join("x.png")).unwrap();
+        std::fs::write(d.join("big.png"), "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 9\n").unwrap();
+        sh(&d, &["add", "big.png"]);
+        sh(&d, &["commit", "-qm", "lfs"]);
+        let ip = image_pair(p, "big.png", None, None, Some("HEAD"), false).await.unwrap();
+        assert!(ip.lfs && ip.new.is_none());
+        // Submódulo con espacios en la ruta: url conocida; sin inicializar con paréntesis en la ruta.
+        let sub = repo("p9fixsub");
+        sh(&d, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.to_str().unwrap(), "libs/mi lib (v2)"]);
+        sh(&d, &["commit", "-qm", "sub"]);
+        let l = submodules(p).await.unwrap();
+        assert_eq!(l[0].path, "libs/mi lib (v2)");
+        assert!(l[0].url.as_deref().is_some_and(|u| u.contains("p9fixsub")));
+        sh(&d, &["submodule", "deinit", "-q", "-f", "--", "libs/mi lib (v2)"]);
+        let l = submodules(p).await.unwrap();
+        assert_eq!((l[0].path.as_str(), l[0].state.as_str()), ("libs/mi lib (v2)", "uninit"));
+        // Clon superficial desde una ruta local (sin file://).
+        let dest = d.with_extension("clonlocal");
+        let _ = std::fs::remove_dir_all(&dest);
+        clone_with(p, dest.to_str().unwrap(), &CloneOpts { depth: Some(1), ..Default::default() }).await.unwrap();
+        assert!(is_shallow(dest.to_str().unwrap()).await);
+        for x in [&d, &sub, &dest] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn lfs_track_pull_and_prune() {
+        if lfs::installed().await.is_none() {
+            eprintln!("git-lfs no instalado: se omite");
+            return;
+        }
+        let d = repo("lfs");
+        let p = d.to_str().unwrap();
+        let i = lfs::info(p).await.unwrap();
+        assert!(i.installed && !i.used);
+        lfs::install_local(p).await.unwrap();
+        assert!(lfs::info(p).await.unwrap().configured);
+        lfs::track(p, "*.psd", false).await.unwrap();
+        assert!(lfs::track(p, "--global", false).await.is_err());
+        std::fs::write(d.join("diseño.psd"), vec![7u8; 3000]).unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "lfs"]);
+        let i = lfs::info(p).await.unwrap();
+        assert!(i.used);
+        assert_eq!(i.patterns[0].pattern, "*.psd");
+        assert_eq!((i.files.len(), i.files[0].name.as_str(), i.files[0].size, i.pending), (1, "diseño.psd", 3000, 0));
+        // Remoto local y clon sin descargar: quedan punteros hasta el pull.
+        let remote = d.with_extension("lfsremote.git");
+        let clone = d.with_extension("lfsclone");
+        for x in [&remote, &clone] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+        sh(&d, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&d, &["push", "-q", "origin", "main"]);
+        let o = StdCommand::new("git")
+            .args(["clone", "-q", &format!("file://{}", remote.display()), clone.to_str().unwrap()])
+            .env("GIT_LFS_SKIP_SMUDGE", "1")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let c = clone.to_str().unwrap();
+        lfs::install_local(c).await.unwrap();
+        let i = lfs::info(c).await.unwrap();
+        assert_eq!(i.pending, 1, "solo el puntero");
+        assert!(std::fs::read_to_string(clone.join("diseño.psd")).unwrap().starts_with("version https://git-lfs"));
+        lfs::pull(c).await.unwrap();
+        assert_eq!(lfs::info(c).await.unwrap().pending, 0);
+        assert_eq!(std::fs::read(clone.join("diseño.psd")).unwrap(), vec![7u8; 3000]);
+        lfs::prune(c).await.unwrap();
+        lfs::track(p, "*.psd", true).await.unwrap();
+        assert!(lfs::info(p).await.unwrap().patterns.is_empty());
+        for x in [&d, &remote, &clone] {
+            let _ = std::fs::remove_dir_all(x);
+        }
     }
 }

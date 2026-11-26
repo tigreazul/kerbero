@@ -22,6 +22,7 @@ pub fn label(method: &str) -> Option<&'static str> {
         "git.branchDelete" => "borrado de rama",
         "git.discard" => "descarte de cambios",
         "git.composeApply" => "commits del Composer",
+        "git.applyPatchText" => "patch aplicado",
         _ => return None,
     })
 }

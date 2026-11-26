@@ -92,6 +92,12 @@ export interface GitStatus {
   opState: GitOpState | null
   /** Segundos desde que existe un index.lock (posible lock huérfano). */
   indexLockAge: number | null
+  /** Clon superficial (historia incompleta). */
+  shallow: boolean
+  /** Tiene submódulos (.gitmodules). */
+  hasSubmodules: boolean
+  /** Declara patrones de Git LFS en .gitattributes. */
+  usesLfs: boolean
 }
 
 export interface GitActivity {
@@ -212,6 +218,20 @@ export interface KerberoApi {
   openInEditor(path: string): Promise<string | null>
   confirm(opts: ConfirmOptions): Promise<boolean>
   setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>
+  /** Editores externos instalados (lista blanca). */
+  listEditors(): Promise<EditorInfo[]>
+  /** Abre la carpeta del proyecto, o un archivo (en una línea) en el editor; devuelve el error o null. */
+  openIn(req: { editor: string; root: string; file?: string; line?: number }): Promise<string | null>
+  /** Nivel de zoom (0 = normal; pasos de 0,5). Se guarda. */
+  setZoom(level: number): Promise<void>
+  getZoom(): Promise<number>
+  /** Diálogo para elegir un archivo (patches); devuelve la ruta o null. */
+  pickFile(): Promise<string | null>
+}
+
+export interface EditorInfo {
+  id: string
+  name: string
 }
 
 export interface GitRemote {
@@ -602,4 +622,103 @@ export interface AgentIsolation {
   merged: boolean
   /** Hay un merge de esta rama en curso en el proyecto (conflictos por resolver). */
   merging: boolean
+}
+
+// ── Fase 9: productividad ──────────────────────────────────────────────
+
+export interface CustomCommand {
+  /** Id en la base; null en los del repo. */
+  id: number | null
+  scope: 'global' | 'group' | 'project' | 'repo'
+  /** Grupo o id de proyecto ('' en global). */
+  target: string
+  name: string
+  command: string
+  /** Posición en .kerbero/commands.json (solo repo). */
+  index: number | null
+}
+
+export interface CommandList {
+  commands: CustomCommand[]
+  repoFile: boolean
+  repoHash: string | null
+  repoTrusted: boolean
+  repoError: string | null
+}
+
+export interface CommandTemplate {
+  name: string
+  command: string
+}
+
+export interface ResolvedCommand {
+  command: string
+  cwd: string | null
+  template: string
+}
+
+export interface SearchMatch {
+  file: string
+  line: number
+  text: string
+}
+
+export interface SearchCommit {
+  hash: string
+  short: string
+  author: string
+  email: string
+  date: number
+  subject: string
+}
+
+/** Evento search.hits: resultados de un proyecto. */
+export interface SearchHits {
+  searchId: string
+  projectId: number
+  projectName: string
+  matches?: SearchMatch[]
+  commits?: SearchCommit[]
+  truncated?: boolean
+  error?: string
+}
+
+export interface SearchDone {
+  searchId: string
+  total: number
+  cancelled: boolean
+  capped?: boolean
+}
+
+export interface LfsPattern {
+  pattern: string
+  source: string
+}
+
+export interface LfsFile {
+  name: string
+  size: number
+  downloaded: boolean
+  checkout: boolean
+  oid: string
+}
+
+export interface LfsInfo {
+  installed: boolean
+  version: string | null
+  used: boolean
+  /** Filtros de LFS activos para el repo (config global o local). */
+  configured: boolean
+  patterns: LfsPattern[]
+  files: LfsFile[]
+  /** Archivos que en disco son solo el puntero. */
+  pending: number
+  totalSize: number
+}
+
+export interface LfsLock {
+  id: string
+  path: string
+  owner: string
+  lockedAt: string
 }

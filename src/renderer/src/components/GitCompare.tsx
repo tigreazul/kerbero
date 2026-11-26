@@ -377,6 +377,7 @@ export default function GitCompare({
                 path={pickedFile.path}
                 emptyText={pickedFile.binary ? 'Archivo binario: sin diff de texto' : 'Sin diferencias de texto'}
                 focusLine={focus && focus.file === pickedFile.path ? focus.line : null}
+                imageCtx={{ projectId: p.id, a: range.a, b: range.b || undefined }}
               />
             ) : (
               <div className="flex h-full items-center justify-center p-6 text-[13px] text-muted">Elige un archivo para ver sus cambios</div>

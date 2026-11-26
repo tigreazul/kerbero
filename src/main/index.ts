@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { Engine } from './engine'
+import { listEditors, openIn, type OpenRequest } from './editors'
 import type { ConfirmOptions } from '../shared/types'
 
 let win: BrowserWindow | null = null
@@ -31,6 +32,15 @@ function createWindow(): void {
     }
   })
   win.once('ready-to-show', () => win?.show())
+  // Zoom guardado (se aplica al cargar; el menú Ver lo cambia y lo guarda).
+  win.webContents.on('did-finish-load', () => {
+    void engine
+      .call('app.getSetting', { key: 'zoom' })
+      .then((z) => {
+        if (typeof z === 'number' && Number.isFinite(z)) win?.webContents.setZoomLevel(clampZoom(z))
+      })
+      .catch(() => {})
+  })
   win.on('closed', () => (win = null))
 
   // La ventana solo muestra la app: los enlaces externos van al navegador.
@@ -46,6 +56,39 @@ function createWindow(): void {
 }
 
 const validDir = (p: unknown): p is string => typeof p === 'string' && isAbsolute(p) && existsSync(p)
+
+const clampZoom = (z: number): number => Math.max(-3, Math.min(5, Math.round(z * 2) / 2))
+
+function setZoom(level: number): void {
+  if (!win) return
+  const z = clampZoom(level)
+  win.webContents.setZoomLevel(z)
+  win.webContents.send('engine:event', { method: 'host.zoom', params: { level: z } })
+  void engine.call('app.setSetting', { key: 'zoom', value: z }).catch(() => {})
+}
+
+/** Menú de la app: Edición (copiar/pegar) y Ver con zoom que se recuerda. */
+function buildMenu(): void {
+  const zoomBy = (d: number) => () => setZoom((win?.webContents.getZoomLevel() ?? 0) + d)
+  const template: MenuItemConstructorOptions[] = [
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    {
+      label: 'Ver',
+      submenu: [
+        { label: 'Aumentar zoom', accelerator: 'CmdOrCtrl+Plus', click: zoomBy(0.5) },
+        { label: 'Aumentar zoom', accelerator: 'CmdOrCtrl+=', click: zoomBy(0.5), visible: false, acceleratorWorksWhenHidden: true },
+        { label: 'Reducir zoom', accelerator: 'CmdOrCtrl+-', click: zoomBy(-0.5) },
+        { label: 'Tamaño real', accelerator: 'CmdOrCtrl+0', click: () => setZoom(0) },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: 'Pantalla completa' },
+        ...(app.isPackaged ? [] : ([{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }] as MenuItemConstructorOptions[]))
+      ]
+    },
+    { role: 'windowMenu' }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
 
 function registerIpc(): void {
   ipcMain.handle('engine:rpc', async (_e, method: unknown, params: unknown) => {
@@ -87,6 +130,21 @@ function registerIpc(): void {
     })
   })
 
+  ipcMain.handle('host:listEditors', () => listEditors())
+  ipcMain.handle('host:openIn', (_e, req: unknown) => {
+    if (!req || typeof req !== 'object') return 'Pedido inválido'
+    const r = req as Partial<OpenRequest>
+    return openIn({ editor: String(r.editor ?? ''), root: String(r.root ?? ''), file: typeof r.file === 'string' ? r.file : undefined, line: typeof r.line === 'number' ? r.line : undefined })
+  })
+  ipcMain.handle('host:setZoom', (_e, z: unknown) => {
+    if (typeof z === 'number' && Number.isFinite(z)) setZoom(z)
+  })
+  ipcMain.handle('host:getZoom', () => win?.webContents.getZoomLevel() ?? 0)
+  ipcMain.handle('host:pickFile', async () => {
+    const res = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters: [{ name: 'Patches', extensions: ['patch', 'diff', 'mbox', 'txt'] }, { name: 'Todos', extensions: ['*'] }] })
+    return res.canceled ? null : res.filePaths[0]
+  })
+
   ipcMain.handle('host:setTheme', (_e, t: unknown) => {
     if (t === 'system' || t === 'light' || t === 'dark') {
       nativeTheme.themeSource = t
@@ -121,6 +179,7 @@ void app.whenReady().then(() => {
     win?.webContents.send('engine:event', { method, params })
   })
   registerIpc()
+  buildMenu()
   engine.start()
   createWindow()
   app.on('activate', () => {

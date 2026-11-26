@@ -2,7 +2,7 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **109 / 128**
+Progreso: **123 / 128**
 
 | Fase | Hechos |
 |---|---|
@@ -14,8 +14,8 @@ Progreso: **109 / 128**
 | 5 Grafo | 8 / 8 ✅ |
 | 6 Merge, rebase, conflictos | 12 / 12 ✅ |
 | 7 IA y agente | 6 / 6 ✅ |
-| 8 Hosting gh/glab | 0 / 5 |
-| 9 Productividad | 0 / 14 |
+| 8 Hosting gh/glab | 0 / 5 (pospuesta) |
+| 9 Productividad | 14 / 14 ✅ |
 
 ---
 
@@ -154,6 +154,8 @@ Progreso: **109 / 128**
 
 ## Fase 8 — Hosting `gh` / `glab` (opcional)
 
+> Pospuesta por decisión del usuario (2026-11-26): `gh` y `glab` no están instalados; validarla exige instalarlos e iniciar sesión.
+
 - [ ] 8.1 Detección de CLIs y estado de sesión
 - [ ] 8.2 PRs: listar, crear, checkout
 - [ ] 8.3 PRs: diff, revisar, fusionar
@@ -162,17 +164,17 @@ Progreso: **109 / 128**
 
 ## Fase 9 — Productividad transversal
 
-- [ ] 9.1 Paleta de comandos (⌘K)
-- [ ] 9.2 Comandos personalizados (global / grupo / proyecto / repo)
-- [ ] 9.3 `git grep` entre proyectos
-- [ ] 9.4 Búsqueda de commits entre proyectos
-- [ ] 9.5 Rama por tarea en varios repos
-- [ ] 9.6 Estadísticas y heatmap de actividad
-- [ ] 9.7 Abrir en editores externos (y en la línea)
-- [ ] 9.8 Submódulos
-- [ ] 9.9 Git LFS
-- [ ] 9.10 Diff de imágenes
-- [ ] 9.11 Patches (crear / aplicar)
-- [ ] 9.12 Claves SSH
-- [ ] 9.13 Clone e init avanzados
-- [ ] 9.14 Zoom y atajos ⌘1..9
+- [x] 9.1 Paleta de comandos (⌘K)
+- [x] 9.2 Comandos personalizados (global / grupo / proyecto / repo)
+- [x] 9.3 `git grep` entre proyectos
+- [x] 9.4 Búsqueda de commits entre proyectos
+- [x] 9.5 Rama por tarea en varios repos
+- [x] 9.6 Estadísticas y heatmap de actividad
+- [x] 9.7 Abrir en editores externos (y en la línea)
+- [x] 9.8 Submódulos
+- [x] 9.9 Git LFS (detectar, activar en el repo, rastrear, pull, prune; los bloqueos solo se pueden validar contra un servidor real)
+- [x] 9.10 Diff de imágenes
+- [x] 9.11 Patches (crear / aplicar)
+- [x] 9.12 Claves SSH
+- [x] 9.13 Clone e init avanzados
+- [x] 9.14 Zoom y atajos ⌘1..9

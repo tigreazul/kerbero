@@ -2,6 +2,9 @@
 
 mod agent;
 mod agentiso;
+mod commands;
+mod search;
+mod stats;
 mod ai;
 mod db;
 mod git;
@@ -186,12 +189,14 @@ async fn refresh(ctx: &Ctx, id: i64, path: &str) -> Result<Value> {
 /// Envuelve los métodos deshacibles: guarda el estado de antes y, si salen bien, la acción.
 async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
     // Continuar u omitir una operación mueve HEAD sin registrarse: lo guardado queda obsoleto.
-    if matches!(method, "git.opAction" | "git.bulk" | "git.fetch" | "git.stashApply" | "git.applyPatch") {
+    if matches!(method, "git.opAction" | "git.fetch" | "git.stashApply" | "git.applyPatch" | "git.submoduleUpdate" | "git.unshallow") {
         if let Ok((_, path)) = project_path(ctx, &p).await {
             undo::invalidate(&path);
         }
     }
-    if undo::label(method).is_none() {
+    // Comprobar un patch o aplicarlo sin commits no mueve HEAD: no debe tocar el deshacer.
+    let plain_patch = method == "git.applyPatchText" && (p.get("check").and_then(Value::as_bool) == Some(true) || p.get("am").and_then(Value::as_bool) != Some(true));
+    if undo::label(method).is_none() || plain_patch {
         return dispatch_inner(ctx, method, p).await;
     }
     let Ok((_, path)) = project_path(ctx, &p).await else {
@@ -263,7 +268,8 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
             }
             let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
             let dest = dest.to_string_lossy().into_owned();
-            git::clone(p_str(&p, "url")?.trim(), &dest).await?;
+            let o: git::CloneOpts = serde_json::from_value(p.get("options").cloned().unwrap_or(json!({})))?;
+            git::clone_with(p_str(&p, "url")?.trim(), &dest, &o).await?;
             let id = scanner::add_single(ctx, &dest, group.trim()).await?;
             Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
         }
@@ -273,13 +279,28 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
                 bail!("indica un grupo");
             }
             let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
+            // Se valida antes de crear la carpeta: un error no debe dejarla a medias.
+            if p.get("gitInit").and_then(Value::as_bool).unwrap_or(false) {
+                git::valid_branch(p.get("initialBranch").and_then(Value::as_str).map(str::trim).filter(|b| !b.is_empty()).unwrap_or("main")).await?;
+            }
             std::fs::create_dir_all(&dest)?;
             git::templates::write(&dest, &p_strs(&p, "gitignore"))?;
             let dest = dest.to_string_lossy().into_owned();
+            let mut warning = None;
             if p.get("gitInit").and_then(Value::as_bool).unwrap_or(false) {
-                git::init(&dest).await?;
+                git::init_with(&dest, p.get("initialBranch").and_then(Value::as_str)).await?;
+                if p.get("firstCommit").and_then(Value::as_bool).unwrap_or(false) {
+                    let desc = p.get("description").and_then(Value::as_str).unwrap_or("");
+                    // Sin identidad de git el proyecto se crea igual; se avisa.
+                    if let Err(e) = git::first_commit(&dest, &p_str(&p, "name")?, desc).await {
+                        warning = Some(format!("No se pudo crear el primer commit: {e:#}"));
+                    }
+                }
             }
             let id = scanner::add_single(ctx, &dest, group.trim()).await?;
+            if let Some(w) = warning {
+                ctx.emit("app.warning", json!({ "message": w }));
+            }
             Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
         }
         "projects.update" => {
@@ -350,7 +371,7 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
                     git::pull(&path, &mode, flag("autostash").unwrap_or(prefs.autostash)).await
                 }
                 "git.fetch" => git::fetch(&path, false).await,
-                _ => git::init(&path).await,
+                _ => git::init_with(&path, p.get("initialBranch").and_then(Value::as_str)).await,
             };
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
@@ -361,7 +382,12 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_i64).collect())
                 .unwrap_or_default();
-            gitbg::bulk(ctx, &p_str(&p, "op")?, &ids, &p_str(&p, "bulkId")?).await
+            for id in &ids {
+                if let Ok(path) = db::project_path(&ctx.pool, *id).await {
+                    undo::invalidate(&path);
+                }
+            }
+            gitbg::bulk(ctx, &p_str(&p, "op")?, &ids, &p_str(&p, "bulkId")?, &p).await
         }
         "git.remotes" => {
             let (_, path) = project_path(ctx, &p).await?;
@@ -847,6 +873,186 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
                     db::update_project(&ctx.pool, *pid, &json!({ "hidden": true })).await?;
                 }
             }
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        // ── Comandos personalizados ─────────────────────────────────
+        "commands.list" => Ok(serde_json::to_value(commands::list(ctx, p.get("projectId").and_then(Value::as_i64)).await?)?),
+        "commands.templates" => Ok(commands::templates()),
+        "commands.save" => {
+            let id = commands::save(
+                ctx,
+                p.get("id").and_then(Value::as_i64),
+                &p_str(&p, "scope")?,
+                p.get("target").and_then(Value::as_str).unwrap_or(""),
+                &p_str(&p, "name")?,
+                &p_str(&p, "command")?,
+            )
+            .await?;
+            Ok(json!({ "id": id }))
+        }
+        "commands.delete" => {
+            commands::delete(ctx, p_i64(&p, "id")?).await?;
+            Ok(Value::Null)
+        }
+        "commands.trustRepo" => {
+            commands::trust(ctx, p_i64(&p, "projectId")?, &p_str(&p, "hash")?).await?;
+            Ok(Value::Null)
+        }
+        "commands.resolve" => {
+            let inputs: std::collections::HashMap<String, String> = serde_json::from_value(p.get("inputs").cloned().unwrap_or(json!({})))?;
+            commands::resolve(
+                ctx,
+                p.get("projectId").and_then(Value::as_i64),
+                &p_str(&p, "source")?,
+                p.get("id").and_then(Value::as_i64),
+                p.get("index").and_then(Value::as_u64).map(|i| i as usize),
+                &inputs,
+            )
+            .await
+        }
+
+        // ── Estadísticas, SSH, editor ───────────────────────────────
+        "stats.project" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let days = p.get("days").and_then(Value::as_u64).unwrap_or(365) as u32;
+            Ok(serde_json::to_value(stats::project(&path, days).await?)?)
+        }
+        "stats.group" => {
+            let days = p.get("days").and_then(Value::as_u64).unwrap_or(365) as u32;
+            Ok(serde_json::to_value(stats::group(ctx, p.get("group").and_then(Value::as_str), days).await?)?)
+        }
+        "ssh.info" => Ok(serde_json::to_value(stats::ssh_info(&stats::ssh_dir()).await?)?),
+        "ssh.commands" => {
+            // Comandos para la terminal (generar y probar son interactivos: passphrase, host key).
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("id_ed25519");
+            if !stats::valid_key_name(name) {
+                bail!("nombre de clave inválido: usa letras, números, '.', '-' o '_'");
+            }
+            let email = p.get("email").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if email.chars().any(|c| c.is_control()) || email.len() > 200 {
+                bail!("comentario inválido");
+            }
+            let host = p.get("host").and_then(Value::as_str).unwrap_or("github.com").trim().to_string();
+            if host.is_empty() || host.starts_with('-') || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
+                bail!("host inválido");
+            }
+            let file = stats::ssh_dir().join(name);
+            Ok(json!({
+                "generate": format!("ssh-keygen -t ed25519 -C {} -f {}", commands::quote(&email), commands::quote(&file.to_string_lossy())),
+                "test": format!("ssh -T git@{host}"),
+                "exists": file.exists() || stats::ssh_dir().join(format!("{name}.pub")).exists(),
+            }))
+        }
+        "projects.setEditor" => {
+            let id = p_i64(&p, "projectId")?;
+            let ed = p.get("editor").and_then(Value::as_str).map(str::trim).filter(|e| !e.is_empty());
+            if ed.is_some_and(|e| e.len() > 40 || !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+                bail!("editor inválido");
+            }
+            sqlx::query("UPDATE projects SET editor = ? WHERE id = ?").bind(ed).bind(id).execute(&ctx.pool).await?;
+            Ok(Value::Null)
+        }
+        "projects.editor" => {
+            let id = p_i64(&p, "projectId")?;
+            let ed: Option<String> = sqlx::query_scalar("SELECT editor FROM projects WHERE id = ?").bind(id).fetch_optional(&ctx.pool).await?.flatten();
+            Ok(json!(ed))
+        }
+        "app.getSetting" | "app.setSetting" => {
+            // Solo claves de la interfaz conocidas; los ajustes internos tienen sus propios RPC.
+            let key = p_str(&p, "key")?;
+            if !matches!(key.as_str(), "editor" | "zoom") {
+                bail!("ajuste desconocido: {key}");
+            }
+            let k = format!("ui.{key}");
+            if method == "app.getSetting" {
+                Ok(db::get_setting(&ctx.pool, &k).await?.unwrap_or(Value::Null))
+            } else {
+                db::set_setting(&ctx.pool, &k, p.get("value").unwrap_or(&Value::Null)).await?;
+                Ok(Value::Null)
+            }
+        }
+
+        // ── Búsqueda entre proyectos ────────────────────────────────
+        "search.start" => {
+            let q = search::Query {
+                text: p_str(&p, "text")?,
+                regex: p.get("regex").and_then(Value::as_bool).unwrap_or(false),
+                ignore_case: p.get("ignoreCase").and_then(Value::as_bool).unwrap_or(true),
+                rev: p.get("rev").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string),
+                mode: p.get("mode").and_then(Value::as_str).unwrap_or("message").to_string(),
+            };
+            let n = search::start(
+                ctx,
+                &p_str(&p, "kind")?,
+                &p_str(&p, "searchId")?,
+                q,
+                &p_str(&p, "scope")?,
+                p.get("projectId").and_then(Value::as_i64),
+                p.get("group").and_then(Value::as_str),
+            )
+            .await?;
+            Ok(json!({ "projects": n }))
+        }
+        "search.cancel" => {
+            search::cancel(&p_str(&p, "searchId")?);
+            Ok(Value::Null)
+        }
+        // ── Submódulos, imágenes, patches, historia superficial ─────
+        "git.submodules" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::extras::submodules(&path).await?)?)
+        }
+        "git.submoduleLog" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::extras::submodule_log(&path, &p_str(&p, "path")?, p.get("staged").and_then(Value::as_bool).unwrap_or(false)).await?))
+        }
+        "git.imagePair" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let s = |k: &str| p.get(k).and_then(Value::as_str).filter(|x| !x.is_empty());
+            Ok(serde_json::to_value(
+                git::extras::image_pair(&path, &p_str(&p, "file")?, s("oldFile"), s("a"), s("b"), p.get("staged").and_then(Value::as_bool).unwrap_or(false)).await?,
+            )?)
+        }
+        "git.formatPatch" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::extras::format_patch(&path, &p_strs(&p, "revs")).await?))
+        }
+        "git.diffPatch" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::extras::diff_patch(&path, p.get("staged").and_then(Value::as_bool).unwrap_or(false), &p_strs(&p, "files")).await?))
+        }
+        "git.lfs" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::lfs::info(&path).await?)?)
+        }
+        "git.lfsLocks" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::lfs::locks(&path).await?)?)
+        }
+        "git.lfsInstall" | "git.lfsTrack" | "git.lfsPull" | "git.lfsPrune" | "git.lfsLock" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let out = match method {
+                "git.lfsInstall" => git::lfs::install_local(&path).await,
+                "git.lfsTrack" => git::lfs::track(&path, &p_str(&p, "pattern")?, flag("untrack")).await,
+                "git.lfsPull" => git::lfs::pull(&path).await,
+                "git.lfsPrune" => git::lfs::prune(&path).await,
+                _ => git::lfs::set_lock(&path, &p_str(&p, "file")?, flag("unlock"), flag("force")).await,
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.readPatchFile" => Ok(json!(git::extras::read_patch_file(&p_str(&p, "file")?).await?)),
+        "git.submoduleUpdate" | "git.submoduleSync" | "git.applyPatchText" | "git.unshallow" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let out = match method {
+                "git.submoduleUpdate" => git::extras::submodule_update(&path, &p_strs(&p, "paths"), flag("init"), flag("recursive"), flag("remote")).await,
+                "git.submoduleSync" => git::extras::submodule_sync(&path).await,
+                "git.applyPatchText" => git::extras::apply_patch_text(&path, &p_str(&p, "patch")?, flag("am"), flag("index"), flag("threeWay"), flag("check")).await,
+                _ => git::extras::unshallow(&path).await,
+            };
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
         }

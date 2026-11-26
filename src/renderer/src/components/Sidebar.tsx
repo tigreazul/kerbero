@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Folder, GitBranch, ListFilter, Plus, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import { ChevronRight, Folder, GitBranch, ListFilter, Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { AgentSession, Project } from '@shared/types'
 import { rpc } from '../lib/api'
 import { useAgentSessions, useCatalog, useScan } from '../lib/queries'
+import { pinnedShortcutMap } from '../lib/shortcuts'
 import { type Sort, type View, useStore } from '../lib/store'
 import { Dot } from './ui'
 
@@ -43,7 +44,20 @@ function RailButton(props: { label: string; active: boolean; onClick: () => void
   )
 }
 
-function Row({ p, color, indent, sessions = [] }: { p: Project; color?: string; indent: boolean; sessions?: AgentSession[] }) {
+function Row({
+  p,
+  color,
+  indent,
+  sessions = [],
+  shortcut
+}: {
+  p: Project
+  color?: string
+  indent: boolean
+  sessions?: AgentSession[]
+  /** Número del atajo ⌘N (solo en Fijados). */
+  shortcut?: number
+}) {
   const { selectedId, rail, tab, agentSession, select, set } = useStore()
   const on = rail === 'proyectos' && selectedId === p.id
   return (
@@ -94,6 +108,15 @@ function Row({ p, color, indent, sessions = [] }: { p: Project; color?: string; 
       )}
       {p.dirtyCount > 0 && (
         <span role="img" aria-label="sin commitear" className="size-[7px] flex-none rounded-full bg-warn" />
+      )}
+      {shortcut != null && (
+        <kbd
+          aria-label={`Atajo Comando ${shortcut}`}
+          title={`⌘${shortcut} abre este proyecto`}
+          className="flex-none font-sans text-[11px] text-muted"
+        >
+          ⌘{shortcut}
+        </kbd>
       )}
     </button>
     {sessions.map((se) => (
@@ -151,6 +174,7 @@ export default function Sidebar({ slot }: { slot: 'rail' | 'list' }) {
 
   const filtering = !!query || view !== 'todos'
   const pinned = visible.filter((p) => p.pinned)
+  const shortcuts = useMemo(() => pinnedShortcutMap(projects, sort), [projects, sort])
   const anyDirty = projects.some(needsGit)
   const color = (g: string): string => groups.find((x) => x.name === g)?.color ?? '#636b78'
 
@@ -169,6 +193,9 @@ export default function Sidebar({ slot }: { slot: 'rail' | 'list' }) {
           {anyDirty && (
             <span aria-hidden className="absolute top-1.5 right-1.5 size-[7px] rounded-full border-[1.5px] border-panel bg-warn" />
           )}
+        </RailButton>
+        <RailButton label="Buscar en todos los proyectos" active={rail === 'buscar'} onClick={() => set({ rail: 'buscar' })}>
+          <Search size={18} strokeWidth={1.8} />
         </RailButton>
         <span className="flex-1" />
         <RailButton label="Ajustes" active={rail === 'ajustes'} onClick={() => set({ rail: 'ajustes' })}>
@@ -230,7 +257,7 @@ export default function Sidebar({ slot }: { slot: 'rail' | 'list' }) {
               <>
                 <div className="px-2 pt-2.5 pb-1 text-[12px] font-medium text-muted">Fijados</div>
                 {pinned.map((p) => (
-                  <Row key={p.id} p={p} color={color(p.groupName)} indent={false} />
+                  <Row key={p.id} p={p} color={color(p.groupName)} indent={false} shortcut={shortcuts.get(p.id)} />
                 ))}
               </>
             )}

@@ -1,3 +1,5 @@
+import GroupActivity from './GroupActivity'
+import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { Project } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
@@ -5,10 +7,12 @@ import { notify, remoteText, useGitPrefs } from '../lib/git'
 import { useGitActivity } from '../lib/gitActivity'
 import { useCatalog } from '../lib/queries'
 import { useStore } from '../lib/store'
+import { BulkBranchDialog, BulkCommitDialog } from './BulkDialogs'
 import { Button, Dot, Segmented } from './ui'
 
 type TabId = 'dirty' | 'enviar' | 'traer' | 'operacion' | 'sinremoto'
-type Op = 'fetch' | 'pull' | 'push'
+type Op = 'fetch' | 'pull' | 'push' | 'branch' | 'commit'
+type Extra = { name?: string; base?: string; message?: string }
 
 const TABS: { id: TabId; label: string; test: (p: Project) => boolean; empty: string }[] = [
   { id: 'dirty', label: 'Sin commitear', test: (p) => p.dirtyCount > 0, empty: 'Ningún proyecto tiene cambios sin commitear.' },
@@ -18,7 +22,7 @@ const TABS: { id: TabId; label: string; test: (p: Project) => boolean; empty: st
   { id: 'sinremoto', label: 'Sin upstream', test: (p) => p.hasGit && !p.upstream, empty: 'Todas las ramas actuales tienen upstream.' }
 ]
 
-const OP_DONE: Record<Op, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
+const OP_DONE: Record<Op, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push', branch: 'Rama', commit: 'Commit' }
 
 const STATUS_CLS = { running: 'text-link', ok: 'text-ok', error: 'text-danger', skipped: 'text-muted' }
 const STATUS_TXT = { running: 'en curso…', ok: 'hecho', error: 'error', skipped: 'omitido' }
@@ -34,6 +38,8 @@ export default function ChangesView() {
   const [tab, setTab] = useState<TabId>('dirty')
   const [picked, setPicked] = useState<Record<number, boolean>>({})
   const [running, setRunning] = useState<Op | null>(null)
+  const [dialog, setDialog] = useState<'branch' | 'commit' | null>(null)
+  const qc = useQueryClient()
 
   const projects = (data?.projects ?? []).filter((p) => p.hasGit && !p.missing)
   const def = TABS.find((t) => t.id === tab)!
@@ -43,7 +49,7 @@ export default function ChangesView() {
   const fetchable = projects.filter((p) => p.upstream && p.status !== 'archivado')
   const lastFetch = Math.max(0, ...projects.map((p) => p.lastFetchAt ?? 0))
 
-  const runBulk = async (op: Op, list: Project[]): Promise<void> => {
+  const runBulk = async (op: Op, list: Project[], extra: Extra = {}): Promise<void> => {
     if (!list.length) return
     if (op === 'push') {
       const ok = await window.kerbero.confirm({
@@ -64,7 +70,8 @@ export default function ChangesView() {
       const r = await rpc<{ ok: number; failed: number; skipped: number }>('git.bulk', {
         op,
         projectIds: list.map((p) => p.id),
-        bulkId: `b${++bulkSeq}`
+        bulkId: `b${++bulkSeq}`,
+        ...extra
       })
       const text = `${OP_DONE[op]} en lote: ${r.ok} bien${r.failed ? `, ${r.failed} con error` : ''}${r.skipped ? `, ${r.skipped} omitidos` : ''}`
       toast(text, r.failed ? 'error' : 'ok')
@@ -73,7 +80,19 @@ export default function ChangesView() {
       toast(errText(e), 'error')
     } finally {
       setRunning(null)
+      if (op === 'branch' || op === 'commit') void qc.invalidateQueries({ queryKey: ['catalog'] })
     }
+  }
+
+  const confirmCommit = async (message: string, list: Project[]): Promise<void> => {
+    const ok = await window.kerbero.confirm({
+      message: `¿Commitear todo lo pendiente en ${list.length} proyecto(s)?`,
+      detail: `Mensaje: ${message.split('\n')[0]}\n\n${list.map((p) => `${p.name} (${p.branch ?? 'sin rama'}): ${p.dirtyCount} archivo(s)`).join('\n')}\n\nIncluye archivos nuevos. No se hace push.`,
+      confirmLabel: 'Commitear'
+    })
+    if (!ok) return
+    setDialog(null)
+    void runBulk('commit', list, { message })
   }
 
   const allPicked = rows.length > 0 && rows.every((p) => picked[p.id])
@@ -95,6 +114,7 @@ export default function ChangesView() {
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-[22px] py-[22px]">
         <div className="mx-auto flex max-w-[900px] flex-col gap-4">
+          <GroupActivity />
           <Segmented
             value={tab}
             onChange={(t) => {
@@ -124,6 +144,22 @@ export default function ChangesView() {
                   {running === op ? `${OP_DONE[op]}…` : `${OP_DONE[op]} seleccionados`}
                 </Button>
               ))}
+              <Button
+                size="sm"
+                disabled={running != null || !selected.length}
+                title="Crear o cambiar a la misma rama en los proyectos seleccionados"
+                onClick={() => setDialog('branch')}
+              >
+                {running === 'branch' ? 'Rama…' : 'Rama por tarea…'}
+              </Button>
+              <Button
+                size="sm"
+                disabled={running != null || !selected.some((p) => p.dirtyCount > 0 && !p.opState)}
+                title="Commitear todo lo pendiente en los proyectos seleccionados (sin push)"
+                onClick={() => setDialog('commit')}
+              >
+                {running === 'commit' ? 'Commit…' : 'Commit en lote…'}
+              </Button>
             </div>
           )}
 
@@ -186,6 +222,19 @@ export default function ChangesView() {
           </p>
         </div>
       </div>
+      {dialog === 'branch' && (
+        <BulkBranchDialog
+          projects={selected}
+          onClose={() => setDialog(null)}
+          onConfirm={(name, base) => {
+            setDialog(null)
+            void runBulk('branch', selected, base ? { name, base } : { name })
+          }}
+        />
+      )}
+      {dialog === 'commit' && (
+        <BulkCommitDialog projects={selected} onClose={() => setDialog(null)} onConfirm={(m, list) => void confirmCommit(m, list)} />
+      )}
     </div>
   )
 }

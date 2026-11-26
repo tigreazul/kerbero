@@ -5,10 +5,11 @@ import { errText, rpc } from '../lib/api'
 import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
 import { runInTerminal } from '../lib/terminals'
 import { usePatchProject, useProvider } from '../lib/queries'
-import { type GitView, useStore } from '../lib/store'
+import { type GitView, useStore, INTENT_TTL } from '../lib/store'
 import { ActivityPanel, RunningOps } from './GitActivity'
 import type { RunGit } from './GitToolbar'
 import DiffViewer from './DiffViewer'
+import ImageDiff, { isImagePath } from './ImageDiff'
 import { DiffPane, type Picked, StagingLists } from './GitChanges'
 import GitBranches from './GitBranches'
 import ConflictResolver from './ConflictResolver'
@@ -20,6 +21,9 @@ import GitFileView from './GitFileView'
 import GitHistory from './GitHistory'
 import GitStash from './GitStash'
 import GitWorktrees from './GitWorktrees'
+import GitSubmodules from './GitSubmodules'
+import ShallowNotice from './ShallowNotice'
+import GitLfs from './GitLfs'
 import GitCommitBox from './GitCommitBox'
 import { GitRemotes } from './GitRemotes'
 import GitToolbar from './GitToolbar'
@@ -55,6 +59,8 @@ function ChangesDiff({ p, picked, files, run, busy }: { p: Project; picked: Pick
   })
   // Archivo en conflicto: resolutor de tres paneles en lugar del diff.
   if (f?.kind === 'U') return <ConflictResolver key={f.path} p={p} file={f.path} run={run} busy={busy} provider={provider} model={model} />
+  // Imagen nueva sin seguimiento: visor de imágenes (solo «después»).
+  if (picked && untracked && isImagePath(picked.path)) return <ImageDiff projectId={p.id} file={picked.path} />
   if (!picked || untracked) return <DiffPane projectId={p.id} picked={picked} />
   return (
     <DiffViewer
@@ -67,6 +73,7 @@ function ChangesDiff({ p, picked, files, run, busy }: { p: Project; picked: Pick
         </span>
       }
       path={picked.path}
+      imageCtx={{ projectId: p.id, staged: picked.side === 'staged' }}
       // Un renombre sin preparar (intent-to-add) no admite parches parciales: el hunk iría a la
       // ruta vieja del índice. Se prepara el archivo entero con +.
       actions={picked.side === 'staged' ? 'unstage' : f?.origPath ? null : 'stage'}
@@ -178,7 +185,7 @@ export default function GitTab({ project: p }: { project: Project }) {
   const split = useStore((s) => s.gitSplit)
   const set = useStore((s) => s.set)
   const [picked, setPicked] = useState<Picked | null>(null)
-  const [fileView, setFileView] = useState<{ file: string; rev?: string; from: GitView } | null>(null)
+  const [fileView, setFileView] = useState<{ file: string; rev?: string; line?: number; from: GitView } | null>(null)
   const [cmp, setCmp] = useState<{ a?: string; b?: string; file?: string; line?: number | null; n: number }>({ n: 0 })
   const [focus, setFocus] = useState<{ hash: string; n: number } | null>(null)
   // Diálogos de merge, rebase y rebase interactivo.
@@ -197,10 +204,33 @@ export default function GitTab({ project: p }: { project: Project }) {
     if (view === 'archivo' && !fileView) set({ gitView: 'historial' })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const openFile = (file: string, rev?: string): void => {
-    setFileView({ file, rev, from: view === 'archivo' ? 'historial' : view })
+  const openFile = (file: string, rev?: string, line?: number): void => {
+    setFileView({ file, rev, line, from: view === 'archivo' ? 'historial' : view })
     set({ gitView: 'archivo' })
   }
+
+  // Pedidos desde fuera de la pestaña (paleta de comandos, búsqueda entre proyectos…).
+  const intent = useStore((s) => s.gitIntent)
+  useEffect(() => {
+    if (!intent || intent.projectId !== p.id) return
+    const it = intent.intent
+    if (it.kind === 'action') return // los atienden la barra y la caja de commit
+    useStore.setState({ gitIntent: null })
+    if (Date.now() - intent.at > INTENT_TTL) return
+    if (it.kind === 'commit') {
+      setFocus((f) => ({ hash: it.hash, n: (f?.n ?? 0) + 1 }))
+      set({ gitView: 'historial' })
+    } else if (it.kind === 'file') {
+      setFileView({ file: it.file, rev: it.rev, line: it.line, from: 'historial' })
+      set({ gitView: 'archivo' })
+    } else if (it.kind === 'compare') {
+      setCmp((c) => ({ a: it.a, b: it.b, file: it.file, line: it.line, n: c.n + 1 }))
+      set({ gitView: 'comparar' })
+    } else if (it.kind === 'view') {
+      set({ gitView: it.view })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent?.n, p.id])
   const [committing, setCommitting] = useState(false)
 
   const status = useQuery({
@@ -347,6 +377,12 @@ export default function GitTab({ project: p }: { project: Project }) {
     { value: 'ramas', label: 'Ramas' },
     { value: 'stash', label: p.stashCount ? `Stash · ${p.stashCount}` : 'Stash' },
     { value: 'worktrees', label: 'Worktrees' },
+    // Solo si el repo tiene submódulos (o si ya se está en esa vista).
+    ...(st?.hasSubmodules || view === 'submodulos' ? [{ value: 'submodulos' as GitView, label: 'Submódulos' }] : []),
+    // LFS: si el repo lo usa o hay archivos grandes entre los cambios (candidatos).
+    ...(st?.usesLfs || view === 'lfs' || files.some((f) => (f.size ?? 0) >= 50 * 1024 * 1024 && !f.lfs)
+      ? [{ value: 'lfs' as GitView, label: 'LFS' }]
+      : []),
     { value: 'comparar', label: 'Comparar' },
     { value: 'remotos', label: 'Remotos' },
     { value: 'actividad', label: 'Actividad' }
@@ -362,6 +398,7 @@ export default function GitTab({ project: p }: { project: Project }) {
             }}
           />
         <RunningOps repo={p.path} />
+        <ShallowNotice p={p} st={st} run={runGit} busy={busy} />
         {op && (
           <div role="alert" className="flex flex-col gap-2.5 rounded-xl border border-warn px-3.5 py-3">
             <div className="text-[13px] font-semibold text-warn-ink">
@@ -482,6 +519,14 @@ export default function GitTab({ project: p }: { project: Project }) {
         <div className="flex min-h-0 flex-1 flex-col border-t border-line">
           <GitWorktrees p={p} run={runGit} busy={busy} onOpenProject={(id) => select(id, 'git')} />
         </div>
+      ) : view === 'lfs' ? (
+        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+          <GitLfs p={p} st={st} run={runGit} busy={busy} />
+        </div>
+      ) : view === 'submodulos' ? (
+        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+          <GitSubmodules p={p} run={runGit} busy={busy} />
+        </div>
       ) : view === 'comparar' ? (
         <div className="flex min-h-0 flex-1 border-t border-line">
           <GitCompare key={cmp.n} p={p} a={cmp.a} b={cmp.b} file={cmp.file} line={cmp.line} />
@@ -490,8 +535,10 @@ export default function GitTab({ project: p }: { project: Project }) {
         <div className="flex min-h-0 flex-1 flex-col border-t border-line">
           <GitFileView
             p={p}
+            key={`${fileView.file}:${fileView.rev ?? ''}:${fileView.line ?? ''}`}
             file={fileView.file}
             rev={fileView.rev}
+            line={fileView.line}
             onBack={() => set({ gitView: fileView.from })}
             onShowCommit={(h) => {
               setFocus({ hash: h, n: (focus?.n ?? 0) + 1 })

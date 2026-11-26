@@ -1,8 +1,11 @@
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import type { Project, ProjectStatus } from '@shared/types'
-import { fmtDate, rpc } from '../lib/api'
+import { errText, fmtDate, rpc } from '../lib/api'
 import { useCatalog, useResources, useUpdateProject } from '../lib/queries'
 import { useStore } from '../lib/store'
+import CommandsSettings from './CommandsSettings'
+import Heatmap, { type Activity } from './Heatmap'
 import { Button, SectionLabel, Segmented } from './ui'
 
 const STATUS: { value: ProjectStatus; label: string }[] = [
@@ -174,6 +177,13 @@ export default function InfoTab({ project: p }: { project: Project }) {
           )}
         </div>
 
+        {p.hasGit && <ProjectActivity projectId={p.id} />}
+
+        <div>
+          <SectionLabel>Comandos</SectionLabel>
+          <CommandsSettings project={p} />
+        </div>
+
         <div>
           <SectionLabel>Notas</SectionLabel>
           <textarea
@@ -212,6 +222,30 @@ export default function InfoTab({ project: p }: { project: Project }) {
             Quitar de la lista
           </Button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+const ACTIVITY_DAYS = 365
+
+function ProjectActivity({ projectId }: { projectId: number }) {
+  const stats = useQuery({
+    queryKey: ['stats', 'project', projectId, ACTIVITY_DAYS],
+    queryFn: () => rpc<Activity>('stats.project', { projectId, days: ACTIVITY_DAYS }),
+    staleTime: 5 * 60_000
+  })
+  return (
+    <div>
+      <SectionLabel>Actividad</SectionLabel>
+      <div className="rounded-xl border border-line p-3.5">
+        {stats.isPending ? (
+          <div className="py-2 text-[12.5px] text-muted">Leyendo el historial…</div>
+        ) : stats.isError ? (
+          <div className="py-2 text-[12.5px] text-danger">No se pudo leer la actividad: {errText(stats.error)}</div>
+        ) : (
+          <Heatmap activity={stats.data} days={ACTIVITY_DAYS} />
+        )}
       </div>
     </div>
   )

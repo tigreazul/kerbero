@@ -165,17 +165,39 @@ async fn auto_fetch(ctx: &Arc<Ctx>, p: &Prefs) {
 
 // ── Acciones en lote ────────────────────────────────────────────────────
 
-/// Ejecuta fetch, pull o push en varios proyectos a la vez. Emite `git.bulkItem` por proyecto
-/// (running → ok | error | skipped) y devuelve el resumen al terminar.
-pub async fn bulk(ctx: &Arc<Ctx>, op: &str, ids: &[i64], bulk_id: &str) -> Result<Value> {
-    if !["fetch", "pull", "push"].contains(&op) {
+/// Ejecuta fetch, pull, push, rama (crear o cambiar) o commit en varios proyectos a la vez.
+/// Emite `git.bulkItem` por proyecto (running → ok | error | skipped) y devuelve el resumen.
+/// `params`: `{name, base?}` para rama; `{message}` para commit (nunca hace push).
+pub async fn bulk(ctx: &Arc<Ctx>, op: &str, ids: &[i64], bulk_id: &str, params: &Value) -> Result<Value> {
+    if !["fetch", "pull", "push", "branch", "commit"].contains(&op) {
         anyhow::bail!("operación en lote desconocida: {op}");
+    }
+    let branch_name = params.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let branch_base = params.get("base").and_then(Value::as_str).map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+    let message = params.get("message").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    if op == "branch" {
+        if branch_name.is_empty() || branch_name.starts_with('-') || branch_name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            anyhow::bail!("nombre de rama inválido");
+        }
+        let ok = tokio::process::Command::new(git::runner::git_program())
+            .args(["check-ref-format", "--branch", &branch_name])
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok {
+            anyhow::bail!("nombre de rama inválido: {branch_name}");
+        }
+    }
+    if op == "commit" && message.is_empty() {
+        anyhow::bail!("escribe el mensaje del commit");
     }
     let p = prefs(ctx).await;
     let sem = Arc::new(Semaphore::new(PARALLEL));
     let mut set = tokio::task::JoinSet::new();
     for &id in ids {
         let (ctx, sem, op, bulk_id) = (ctx.clone(), sem.clone(), op.to_string(), bulk_id.to_string());
+        let (branch_name, branch_base, message) = (branch_name.clone(), branch_base.clone(), message.clone());
         let autostash = p.autostash;
         set.spawn(async move {
             let emit = |status: &str, message: String, project: Option<&db::Project>| {
@@ -184,12 +206,25 @@ pub async fn bulk(ctx: &Arc<Ctx>, op: &str, ids: &[i64], bulk_id: &str) -> Resul
                     json!({ "bulkId": bulk_id, "projectId": id, "status": status, "message": message, "project": project }),
                 );
             };
-            let Ok(x) = db::get_project(&ctx.pool, id).await else {
+            let Ok(mut x) = db::get_project(&ctx.pool, id).await else {
                 emit("skipped", "no existe".into(), None);
                 return "skipped";
             };
+            // El commit decide con el estado real del disco, no con el guardado.
+            if op == "commit" && x.has_git && !x.missing {
+                if let Some(fresh) = refresh(&ctx, x.id, &x.path).await {
+                    x = fresh;
+                }
+            }
+            let local = op == "branch" || op == "commit";
             let skip = if !x.has_git || x.missing {
                 Some("sin repositorio disponible")
+            } else if local && x.op_state.is_some() {
+                Some("tiene una operación en curso")
+            } else if op == "commit" && x.dirty_count == 0 {
+                Some("no tiene cambios")
+            } else if local {
+                None
             } else if x.upstream.is_none() {
                 Some("la rama no tiene upstream")
             } else if op != "fetch" && x.op_state.is_some() {
@@ -209,6 +244,11 @@ pub async fn bulk(ctx: &Arc<Ctx>, op: &str, ids: &[i64], bulk_id: &str) -> Resul
                 "fetch" => git::fetch(&x.path, false).await,
                 // En lote siempre se pide solo avanzar: nunca crea merges ni reescribe.
                 "pull" => git::pull(&x.path, "ff-only", autostash).await,
+                "branch" => bulk_branch(&x.path, &branch_name, branch_base.as_deref(), autostash).await,
+                "commit" => {
+                    let o = git::work::CommitOpts { all: true, ..Default::default() };
+                    git::work::commit(&x.path, &message, &o).await
+                }
                 _ => git::push(&x.path).await,
             };
             let after = refresh(&ctx, x.id, &x.path).await;
@@ -233,4 +273,123 @@ pub async fn bulk(ctx: &Arc<Ctx>, op: &str, ids: &[i64], bulk_id: &str) -> Resul
         "failed": count.get("error").copied().unwrap_or(0),
         "skipped": count.get("skipped").copied().unwrap_or(0),
     }))
+}
+
+/// Rama por tarea: si existe se cambia a ella; si no, se crea desde `base` (o HEAD) y se cambia.
+async fn bulk_branch(path: &str, name: &str, base: Option<&str>, autostash: bool) -> Result<String> {
+    let exists = git::read(path, &["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")]).await.is_ok();
+    let current = git::read(path, &["branch", "--show-current"]).await.map(|s| s.trim().to_string()).unwrap_or_default();
+    if current == name {
+        return Ok(format!("ya estaba en {name}"));
+    }
+    if exists {
+        return git::switch(path, name, autostash).await;
+    }
+    // Repo sin commits: la rama nueva es simplemente la rama sin nacer.
+    if git::read(path, &["rev-parse", "-q", "--verify", "HEAD"]).await.is_err() {
+        if base.is_some() {
+            anyhow::bail!("el repo no tiene commits: no hay base de la que partir");
+        }
+        let _g = git::lock(path).await;
+        git::write(path, &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")]).await?;
+        return Ok(format!("rama {name} (sin commits todavía)"));
+    }
+    match base {
+        None => git::refs::create_branch(path, name, None, true).await,
+        Some(b) => {
+            if git::read(path, &["rev-parse", "-q", "--verify", &format!("{b}^{{commit}}")]).await.is_err() {
+                anyhow::bail!("no existe la base «{b}» en este repo");
+            }
+            // Se crea sin cambiar y luego se cambia con el autostash de las preferencias.
+            git::refs::create_branch(path, name, Some(b), false).await?;
+            match git::switch(path, name, autostash).await {
+                Ok(o) => Ok(o),
+                Err(e) => {
+                    let _ = git::write(path, &["branch", "-D", "--", name]).await;
+                    Err(e)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+
+    fn sh(dir: &std::path::Path, args: &[&str]) {
+        let o = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[tokio::test]
+    async fn bulk_branch_and_commit_across_repos() {
+        let base = std::env::temp_dir().join(format!("kerbero-bulk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pool = db::open(&base.join("k.sqlite")).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = Arc::new(Ctx { pool, out: tx, ptys: Default::default(), agents: Default::default(), data_dir: base.clone() });
+        let mut ids = vec![];
+        for (i, name) in ["svc-a", "svc-b", "svc-c"].iter().enumerate() {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            sh(&d, &["init", "-q", "-b", "main"]);
+            sh(&d, &["config", "user.name", "t"]);
+            sh(&d, &["config", "user.email", "t@t"]);
+            std::fs::write(d.join("a.txt"), "a\n").unwrap();
+            sh(&d, &["add", "."]);
+            sh(&d, &["commit", "-qm", "base"]);
+            // svc-b ya tiene la rama; svc-c tiene un merge a medias (se omite).
+            if i == 1 {
+                sh(&d, &["branch", "tarea-42"]);
+            }
+            let id = sqlx::query("INSERT INTO projects (path, name, group_name, has_git, created_at, updated_at) VALUES (?, ?, 'g', 1, 0, 0)")
+                .bind(d.to_string_lossy().to_string())
+                .bind(*name)
+                .execute(&ctx.pool)
+                .await
+                .unwrap()
+                .last_insert_rowid();
+            refresh(&ctx, id, &d.to_string_lossy()).await;
+            ids.push(id);
+        }
+        let c = base.join("svc-c");
+        std::fs::write(c.join(".git/MERGE_HEAD"), "0000000000000000000000000000000000000000\n").unwrap();
+        refresh(&ctx, ids[2], &c.to_string_lossy()).await;
+        assert!(bulk(&ctx, "branch", &ids, "b1", &json!({ "name": "mala rama" })).await.is_err());
+        let r = bulk(&ctx, "branch", &ids, "b1", &json!({ "name": "tarea-42" })).await.unwrap();
+        assert_eq!((r["ok"].as_u64(), r["skipped"].as_u64()), (Some(2), Some(1)));
+        for n in ["svc-a", "svc-b"] {
+            let b = git::read(&base.join(n).to_string_lossy(), &["branch", "--show-current"]).await.unwrap();
+            assert_eq!(b.trim(), "tarea-42");
+        }
+        std::fs::remove_file(c.join(".git/MERGE_HEAD")).unwrap();
+        // Commit en lote: solo donde hay cambios; nunca push.
+        std::fs::write(base.join("svc-a/a.txt"), "cambio\n").unwrap();
+        std::fs::write(base.join("svc-a/nuevo.txt"), "n\n").unwrap();
+        for id in &ids {
+            let p = db::get_project(&ctx.pool, *id).await.unwrap();
+            refresh(&ctx, p.id, &p.path).await;
+        }
+        assert!(bulk(&ctx, "commit", &ids, "b2", &json!({ "message": "" })).await.is_err());
+        let r = bulk(&ctx, "commit", &ids, "b2", &json!({ "message": "chore: tarea 42" })).await.unwrap();
+        assert_eq!((r["ok"].as_u64(), r["skipped"].as_u64()), (Some(1), Some(2)));
+        let a = base.join("svc-a");
+        assert_eq!(git::read(&a.to_string_lossy(), &["log", "-1", "--format=%s"]).await.unwrap().trim(), "chore: tarea 42");
+        assert!(git::status(&a.to_string_lossy()).await.unwrap().files.is_empty(), "también los nuevos");
+        // Repo sin commits: la rama nueva queda como la rama sin nacer.
+        let e = base.join("vacio");
+        std::fs::create_dir_all(&e).unwrap();
+        sh(&e, &["init", "-q", "-b", "main"]);
+        let eid = sqlx::query("INSERT INTO projects (path, name, group_name, has_git, created_at, updated_at) VALUES (?, 'vacio', 'g', 1, 0, 0)")
+            .bind(e.to_string_lossy().to_string())
+            .execute(&ctx.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+        let r = bulk(&ctx, "branch", &[eid], "b3", &json!({ "name": "tarea-7" })).await.unwrap();
+        assert_eq!(r["ok"].as_u64(), Some(1));
+        assert_eq!(git::read(&e.to_string_lossy(), &["symbolic-ref", "--short", "HEAD"]).await.unwrap().trim(), "tarea-7");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

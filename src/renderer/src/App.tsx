@@ -4,6 +4,9 @@ import { useEffect } from 'react'
 import type { Project } from '@shared/types'
 import AddDialog from './components/AddDialog'
 import ChangesView from './components/ChangesView'
+import CommandPalette from './components/CommandPalette'
+import CommandRunnerHost from './components/CommandRunnerHost'
+import SearchView from './components/SearchView'
 import ProjectView from './components/ProjectView'
 import SettingsView from './components/SettingsView'
 import Sidebar from './components/Sidebar'
@@ -17,6 +20,7 @@ import { notify } from './lib/git'
 import { handleGitEvent, loadActivity, resetActivity } from './lib/gitActivity'
 import { handleTerminalEvent } from './lib/terminals'
 import { applyTheme, onSystemThemeChange } from './lib/theme'
+import { usePinnedShortcuts } from './lib/shortcuts'
 
 export default function App() {
   const qc = useQueryClient()
@@ -24,6 +28,8 @@ export default function App() {
   const roots = useRoots()
   const patch = usePatchProject()
   const { rail, selectedId, adding, toasts, theme, sidebarCollapsed, set } = useStore()
+  // ⌘1..⌘9: proyectos fijados.
+  usePinnedShortcuts()
 
   // ⌘B contrae o expande la barra lateral.
   useEffect(() => {
@@ -162,6 +168,8 @@ export default function App() {
           <SettingsView />
         ) : rail === 'cambios' ? (
           <ChangesView />
+        ) : rail === 'buscar' ? (
+          <SearchView />
         ) : selected ? (
           <ProjectView key={selected.id} project={selected} />
         ) : (
@@ -188,6 +196,8 @@ export default function App() {
       </div>
 
       {adding && <AddDialog />}
+      <CommandPalette />
+      <CommandRunnerHost />
 
       <div className="pointer-events-none absolute right-4 bottom-4 z-50 flex flex-col items-end gap-2">
         {toasts.map((t) => (

@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ExternalLink, GitBranch, Redo2, Undo2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { GitRemote, GitStatus, Project, PullMode, UndoInfo } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
 import { PULL_LABEL, useGitPrefs } from '../lib/git'
-import { useStore } from '../lib/store'
+import { useStore, INTENT_TTL } from '../lib/store'
 import BranchReview, { type OpenFinding } from './BranchReview'
 import PrTextDialog from './PrTextDialog'
+import { ApplyPatchDialog } from './PatchDialogs'
 import { Button } from './ui'
 
 export type RunGit = (method: string, params: Record<string, unknown> | undefined, done: string) => void
@@ -165,6 +166,7 @@ export default function GitToolbar({
   const toast = useStore((s) => s.toast)
   const prefs = useGitPrefs()
   const [menu, setMenu] = useState<'pull' | 'push' | 'branch' | 'web' | null>(null)
+  const [patchDialog, setPatchDialog] = useState(false)
   const [pushDialog, setPushDialog] = useState(false)
   const [aiDialog, setAiDialog] = useState<'review' | 'pr' | null>(null)
   const branches = useQuery({
@@ -224,6 +226,53 @@ export default function GitToolbar({
     }
   }
 
+  const doUndo = (): void => run('git.undo', undefined, `Deshecho: ${undo.data?.undo ?? ''}`)
+  const doRedo = (): void => run('git.redo', undefined, `Rehecho: ${undo.data?.redo ?? ''}`)
+  const doFetch = (): void => run('git.fetch', undefined, 'Fetch completado')
+
+  // Acciones pedidas desde fuera (paleta de comandos): mismo handler y mismas condiciones que el botón.
+  const intent = useStore((s) => s.gitIntent)
+  useEffect(() => {
+    if (!intent || intent.projectId !== p.id || intent.intent.kind !== 'action') return
+    // Releer del store: en StrictMode el efecto puede repetirse con el mismo pedido ya atendido.
+    if (useStore.getState().gitIntent?.n !== intent.n) return
+    if (Date.now() - intent.at > INTENT_TTL) return void useStore.setState({ gitIntent: null })
+    const it = intent.intent
+    const known = ['fetch', 'pull', 'push', 'switchBranch', 'review', 'prText', 'undo', 'redo']
+    if (!known.includes(it.action)) return // commitFocus y compose son de la caja de commit
+    // Se espera a tener el estado, los remotos y lo deshacible para decidir igual que los botones.
+    if (!st || !remotes.isFetched || ((it.action === 'undo' || it.action === 'redo') && !undo.isFetched)) return
+    useStore.setState({ gitIntent: null })
+    const refuse = (why: string): void => toast(why, 'error')
+    if (busy && it.action !== 'prText') return refuse('Espera a que termine la operación git en curso.')
+    switch (it.action) {
+      case 'fetch':
+        return hasRemote ? doFetch() : refuse('El proyecto no tiene remotos.')
+      case 'pull':
+        return hasUpstream ? pull(mode) : refuse('La rama no tiene upstream.')
+      case 'push':
+        return hasRemote ? void push() : refuse('Agrega un remoto o publica el proyecto primero.')
+      case 'review':
+        return setAiDialog('review')
+      case 'prText':
+        return hasRemote ? setAiDialog('pr') : refuse('El proyecto no tiene remotos.')
+      case 'undo':
+        if (st.opState) return refuse('Termina primero la operación en curso.')
+        return undo.data?.undo ? doUndo() : refuse('Nada que deshacer.')
+      case 'redo':
+        if (st.opState) return refuse('Termina primero la operación en curso.')
+        return undo.data?.redo ? doRedo() : refuse('Nada que rehacer.')
+      case 'switchBranch': {
+        // La paleta puede mandar la rama elegida; sin ella se abre el menú.
+        const b = it.kind === "action" ? it.branch : undefined
+        if (typeof b !== 'string' || !b) return setMenu('branch')
+        if (b === st.branch) return toast(`Ya estás en ${b}`)
+        return void switchTo(b)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent?.n, p.id, !!st, remotes.isFetched, undo.isFetched])
+
   const split = 'rounded-l-lg rounded-r-none border-r-0'
   const caret = 'rounded-l-none rounded-r-lg px-1.5'
 
@@ -246,7 +295,7 @@ export default function GitToolbar({
           disabled={busy || !!st?.opState || !undo.data?.undo}
           aria-label="Deshacer"
           title={undo.data?.undo ? `Deshacer: ${undo.data.undo}` : 'Nada que deshacer'}
-          onClick={() => run('git.undo', undefined, `Deshecho: ${undo.data?.undo ?? ''}`)}
+          onClick={doUndo}
         >
           <Undo2 size={13} />
         </Button>
@@ -255,11 +304,11 @@ export default function GitToolbar({
           disabled={busy || !!st?.opState || !undo.data?.redo}
           aria-label="Rehacer"
           title={undo.data?.redo ? `Rehacer: ${undo.data.redo}` : 'Nada que rehacer'}
-          onClick={() => run('git.redo', undefined, `Rehecho: ${undo.data?.redo ?? ''}`)}
+          onClick={doRedo}
         >
           <Redo2 size={13} />
         </Button>
-        <Button size="sm" disabled={busy || !hasRemote} title="Traer cambios de todos los remotos (sin tocar tu rama)" onClick={() => run('git.fetch', undefined, 'Fetch completado')}>
+        <Button size="sm" disabled={busy || !hasRemote} title="Traer cambios de todos los remotos (sin tocar tu rama)" onClick={doFetch}>
           Fetch
         </Button>
 
@@ -352,6 +401,16 @@ export default function GitToolbar({
               ))}
               {branches.data?.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted">Sin ramas</div>}
             </div>
+            <div className="my-1 border-t border-line-soft" />
+            <Item
+              onClick={() => {
+                close()
+                setPatchDialog(true)
+              }}
+              hint="Pegar o elegir un .patch y aplicarlo o crear sus commits"
+            >
+              Aplicar un patch…
+            </Item>
           </Menu>
         </div>
 
@@ -379,6 +438,7 @@ export default function GitToolbar({
       )}
       {pushDialog && <PushDialog p={p} st={st} onClose={() => setPushDialog(false)} run={run} />}
       {aiDialog === 'review' && <BranchReview p={p} onClose={() => setAiDialog(null)} onOpenFinding={(f) => onOpenFinding?.(f)} />}
+      {patchDialog && <ApplyPatchDialog p={p} run={run} onClose={() => setPatchDialog(false)} />}
       {aiDialog === 'pr' && <PrTextDialog p={p} onClose={() => setAiDialog(null)} />}
     </div>
   )

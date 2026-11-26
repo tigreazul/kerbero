@@ -38,6 +38,15 @@ export default function AddDialog() {
   const [parent, setParent] = useState('')
   const [parentEdited, setParentEdited] = useState(false)
   const [gitInit, setGitInit] = useState(true)
+  // Opciones avanzadas de crear y clonar.
+  const [advanced, setAdvanced] = useState(false)
+  const [initialBranch, setInitialBranch] = useState('main')
+  const [firstCommit, setFirstCommit] = useState(true)
+  const [description, setDescription] = useState('')
+  const [depth, setDepth] = useState('')
+  const [cloneBranch, setCloneBranch] = useState('')
+  const [singleBranch, setSingleBranch] = useState(false)
+  const [submodules, setSubmodules] = useState(false)
   const [gitignore, setGitignore] = useState<string[]>(['macOS'])
   const templates = useQuery({ queryKey: ['git.gitignoreTemplates'], queryFn: () => rpc<string[]>('git.gitignoreTemplates'), staleTime: Infinity })
   const [group, setGroup] = useState(groups[0]?.name ?? NEW)
@@ -81,8 +90,28 @@ export default function AddDialog() {
         mode === 'proyecto'
           ? await rpc<Project>('projects.add', { path: path.trim(), group: groupName })
           : mode === 'clonar'
-            ? await rpc<Project>('projects.clone', { url: url.trim(), parent, name, group: groupName })
-            : await rpc<Project>('projects.create', { parent, name, group: groupName, gitInit, gitignore })
+            ? await rpc<Project>('projects.clone', {
+                url: url.trim(),
+                parent,
+                name,
+                group: groupName,
+                options: {
+                  depth: Number.parseInt(depth, 10) > 0 ? Math.min(Number.parseInt(depth, 10), 1_000_000) : undefined,
+                  branch: cloneBranch.trim() || undefined,
+                  singleBranch,
+                  recurseSubmodules: submodules
+                }
+              })
+            : await rpc<Project>('projects.create', {
+                parent,
+                name,
+                group: groupName,
+                gitInit,
+                gitignore,
+                initialBranch: initialBranch.trim() || 'main',
+                firstCommit: gitInit && firstCommit,
+                description
+              })
       return { text: mode === 'clonar' ? `${p.name} clonado` : `${p.name} agregado`, id: p.id }
     },
     onSuccess: async (r) => {
@@ -247,6 +276,33 @@ export default function AddDialog() {
                   <input type="checkbox" checked={gitInit} onChange={(e) => setGitInit(e.target.checked)} className="accent-ink" />
                   Inicializar repositorio git
                 </label>
+                {gitInit && (
+                  <div className="flex flex-col gap-2 pl-6 text-[12.5px]">
+                    <label className="flex items-center gap-2">
+                      <span className="text-muted">Rama inicial</span>
+                      <input
+                        aria-label="Rama inicial"
+                        value={initialBranch}
+                        onChange={(e) => setInitialBranch(e.target.value)}
+                        spellCheck={false}
+                        className={`${field} w-40 font-mono`}
+                      />
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={firstCommit} onChange={(e) => setFirstCommit(e.target.checked)} className="accent-ink" />
+                      Primer commit con README.md y .gitignore
+                    </label>
+                    {firstCommit && (
+                      <input
+                        aria-label="Descripción para el README"
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder="Descripción breve (opcional, va al README)"
+                        className={`${field} w-full`}
+                      />
+                    )}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px]">
                   <span className="text-muted">.gitignore:</span>
                   {(templates.data ?? []).map((t) => (
@@ -264,6 +320,58 @@ export default function AddDialog() {
               </>
             )}
           </>
+        )}
+
+        {mode === 'clonar' && (
+          <div className="flex flex-col gap-2 text-[12.5px]">
+            <button
+              type="button"
+              aria-expanded={advanced}
+              onClick={() => setAdvanced((v) => !v)}
+              className="self-start border-0 bg-transparent p-0 text-[12.5px] text-link hover:underline"
+            >
+              {advanced ? 'Ocultar opciones avanzadas' : 'Opciones avanzadas…'}
+            </button>
+            {advanced && (
+              <div className="flex flex-col gap-2 rounded-lg border border-line px-3 py-2.5">
+                <label className="flex items-center gap-2">
+                  <span className="w-44 text-muted">Solo los últimos N commits</span>
+                  <input
+                    aria-label="Profundidad del clon"
+                    inputMode="numeric"
+                    value={depth}
+                    onChange={(e) => setDepth(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="historia completa"
+                    className={`${field} w-40 font-mono`}
+                  />
+                </label>
+                <label className="flex items-center gap-2">
+                  <span className="w-44 text-muted">Rama</span>
+                  <input
+                    aria-label="Rama a clonar"
+                    value={cloneBranch}
+                    onChange={(e) => setCloneBranch(e.target.value)}
+                    placeholder="la principal del remoto"
+                    spellCheck={false}
+                    className={`${field} w-40 font-mono`}
+                  />
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={singleBranch} onChange={(e) => setSingleBranch(e.target.checked)} className="accent-ink" />
+                  Traer solo esa rama
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={submodules} onChange={(e) => setSubmodules(e.target.checked)} className="accent-ink" />
+                  Clonar también los submódulos
+                </label>
+                {depth && (
+                  <div className="text-muted">
+                    Clon superficial: la historia queda incompleta. Luego puedes traerla completa desde la pestaña Git.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {mode === 'clonar' && add.isPending && parent && name.trim() && (

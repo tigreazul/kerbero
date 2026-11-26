@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { History, Minus, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
+import { ClipboardCopy, History, Minus, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { FileChange, IgnoredEntry, Project } from '@shared/types'
-import { rpc } from '../lib/api'
+import { errText, rpc } from '../lib/api'
+import { useStore } from '../lib/store'
 import type { RunGit } from './GitToolbar'
 import { Button } from './ui'
 
@@ -275,6 +276,28 @@ export function StagingLists({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files])
 
+  const toast = useStore((s) => s.toast)
+  const copyPatch = async (side: Side): Promise<void> => {
+    try {
+      const text = await rpc<string>('git.diffPatch', { projectId: p.id, staged: side === 'staged' })
+      await navigator.clipboard.writeText(text)
+      toast(side === 'staged' ? 'Cambios preparados copiados como patch' : 'Cambios sin preparar copiados como patch')
+    } catch (e) {
+      toast(errText(e), 'error')
+    }
+  }
+  const patchBtn = (side: Side) => (
+    <button
+      type="button"
+      aria-label={side === 'staged' ? 'Copiar los cambios preparados como patch' : 'Copiar los cambios sin preparar como patch'}
+      title="Copiar cambios como patch"
+      onClick={() => void copyPatch(side)}
+      className="flex size-6 flex-none items-center justify-center rounded-md border-0 bg-transparent text-sub hover:bg-hover"
+    >
+      <ClipboardCopy size={13} aria-hidden />
+    </button>
+  )
+
   const stage = (list: FileChange[]): void => run('git.stage', { files: pathsOf(list) }, list.length === 1 ? 'Archivo preparado' : `${list.length} archivos preparados`)
   const unstage = (list: FileChange[]): void => run('git.unstage', { files: pathsOf(list) }, list.length === 1 ? 'Archivo quitado de preparados' : `${list.length} archivos quitados`)
 
@@ -325,9 +348,12 @@ export function StagingLists({
         'Preparados',
         staged.length,
         staged.length > 0 && (
-          <Button size="sm" disabled={busy} onClick={() => unstage(staged)}>
-            Quitar todo
-          </Button>
+          <>
+            {patchBtn('staged')}
+            <Button size="sm" disabled={busy} onClick={() => unstage(staged)}>
+              Quitar todo
+            </Button>
+          </>
         )
       )}
       {staged.length === 0 && <div className="px-2.5 py-2 text-[12px] text-muted">Nada preparado. Prepara archivos con + o con la tecla S.</div>}
@@ -350,6 +376,7 @@ export function StagingLists({
         unstaged.length,
         unstaged.length > 0 && (
           <>
+            {patchBtn('unstaged')}
             <Button size="sm" variant="danger" disabled={busy} onClick={() => void discard(unstaged)}>
               Descartar todo
             </Button>

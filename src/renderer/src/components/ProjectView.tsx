@@ -1,5 +1,8 @@
-import { Folder } from 'lucide-react'
+import { Check, ChevronDown, Folder } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import type { Project } from '@shared/types'
+import { errText } from '../lib/api'
+import { openProjectIn, setProjectEditor, useResolvedEditor } from '../lib/editors'
 import { type Tab, useStore } from '../lib/store'
 import AgentTab from './AgentTab'
 import GitTab from './GitTab'
@@ -8,18 +11,13 @@ import TerminalTab from './TerminalTab'
 import { Button, Segmented } from './ui'
 
 export default function ProjectView({ project }: { project: Project }) {
-  const { tab, set, toast } = useStore()
+  const { tab, set } = useStore()
   const tabs: { value: Tab; label: string }[] = [
     { value: 'agente', label: 'Agente' },
     { value: 'terminal', label: 'Terminal' },
     { value: 'git', label: project.dirtyCount ? `Git · ${project.dirtyCount}` : 'Git' },
     { value: 'info', label: 'Info' }
   ]
-
-  const openEditor = async (): Promise<void> => {
-    const err = await window.kerbero.openInEditor(project.path)
-    if (err) toast(err, 'error')
-  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -36,9 +34,7 @@ export default function ProjectView({ project }: { project: Project }) {
           <Button size="sm" disabled={project.missing} onClick={() => void window.kerbero.reveal(project.path)}>
             Finder
           </Button>
-          <Button size="sm" variant="primary" disabled={project.missing} onClick={() => void openEditor()}>
-            Abrir en VS Code
-          </Button>
+          <EditorButton project={project} />
         </div>
       </header>
 
@@ -58,6 +54,116 @@ export default function ProjectView({ project }: { project: Project }) {
         <InfoTab project={project} />
       ) : (
         <AgentTab project={project} />
+      )}
+    </div>
+  )
+}
+
+/** Botón partido: abre en el editor resuelto; el menú permite elegir otro y fijarlo para el proyecto. */
+function EditorButton({ project }: { project: Project }) {
+  const toast = useStore((s) => s.toast)
+  const { editor, installed, projectEditor, loading } = useResolvedEditor(project.id)
+  const [open, setOpen] = useState(false)
+  const [always, setAlways] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+
+  const disabled = project.missing || (!loading && !editor)
+
+  const choose = async (id: string): Promise<void> => {
+    setOpen(false)
+    if (always) {
+      try {
+        await setProjectEditor(project.id, id)
+      } catch (e) {
+        toast(errText(e), 'error')
+      }
+    }
+    await openProjectIn(project, { editor: id })
+  }
+
+  const resetToDefault = async (): Promise<void> => {
+    setOpen(false)
+    try {
+      await setProjectEditor(project.id, null)
+      toast('El proyecto usa el editor por defecto')
+    } catch (e) {
+      toast(errText(e), 'error')
+    }
+  }
+
+  const base = 'border border-primary bg-primary text-[12px] font-medium text-primary-ink hover:bg-primary-hover disabled:opacity-50'
+  return (
+    <div className="relative flex">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => void openProjectIn(project)}
+        title={editor ? `Abrir el proyecto en ${editor.name}` : 'No se encontró ningún editor instalado'}
+        className={`${base} rounded-l-lg px-2.5 py-[5px] whitespace-nowrap`}
+      >
+        {editor ? `Abrir en ${editor.name}` : loading ? 'Abrir en editor' : 'Sin editor'}
+      </button>
+      <button
+        type="button"
+        aria-label="Elegir editor"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={project.missing || installed.length === 0}
+        onClick={() => {
+          setAlways(false)
+          setOpen(!open)
+        }}
+        className={`${base} rounded-r-lg border-l-primary-ink/25 px-1.5`}
+      >
+        <ChevronDown size={13} strokeWidth={2} />
+      </button>
+      {open && (
+        <>
+          <div className="no-drag fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <div
+            role="menu"
+            aria-label="Abrir en"
+            className="no-drag absolute top-8 right-0 z-20 w-64 rounded-[10px] border border-field bg-card p-1.5 text-ink shadow-[0_12px_32px_-12px_rgba(20,24,30,.35)]"
+          >
+            <div className="px-2 py-1 text-[11.5px] font-medium text-muted">Abrir en</div>
+            {installed.map((e) => (
+              <button
+                key={e.id}
+                type="button"
+                role="menuitem"
+                onClick={() => void choose(e.id)}
+                className="flex w-full items-center gap-2 rounded-md border-0 bg-transparent px-2 py-1.5 text-left text-[12.5px] hover:bg-hover"
+              >
+                <span className="flex-1 truncate">{e.name}</span>
+                {projectEditor === e.id && <span className="text-[11px] text-muted">este proyecto</span>}
+                {editor?.id === e.id && <Check size={13} aria-label="actual" />}
+              </button>
+            ))}
+            <div className="my-1.5 h-px bg-line-soft" />
+            <label className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] hover:bg-hover">
+              <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} className="accent-ink" />
+              Usar siempre para este proyecto
+            </label>
+            {projectEditor && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void resetToDefault()}
+                className="block w-full rounded-md border-0 bg-transparent px-2 py-1.5 text-left text-[12.5px] text-sub hover:bg-hover"
+              >
+                Usar el editor por defecto
+              </button>
+            )}
+          </div>
+        </>
       )}
     </div>
   )

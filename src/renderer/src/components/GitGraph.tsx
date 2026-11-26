@@ -765,6 +765,16 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
     }
   }
 
+  const copyPatch = async (list: CRow[]): Promise<void> => {
+    try {
+      const text = await rpc<string>('git.formatPatch', { projectId: p.id, revs: list.map((r) => r.hash) })
+      await navigator.clipboard.writeText(text)
+      toast(list.length === 1 ? 'Patch copiado al portapapeles' : `Patch de ${list.length} commits copiado al portapapeles`)
+    } catch (e) {
+      toast(errText(e), 'error')
+    }
+  }
+
   const reset = async (r: CRow, mode: 'soft' | 'mixed' | 'hard'): Promise<void> => {
     const info = RESET_MODES.find((m) => m.mode === mode)!
     const lost = mode === 'hard' && dirty ? ` Tus ${dirty} archivo(s) con cambios sin commitear se PIERDEN y no se pueden recuperar.` : ''
@@ -807,6 +817,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
         { key: 'show', label: 'Ver detalle', run: () => onShowCommit(r.hash) },
         { key: 'explain', label: 'Explicar commit con IA', run: () => setExplain({ rev: r.hash, title: r.subject }) },
         { key: 'copy', label: 'Copiar SHA', run: () => void copy(r.hash, 'SHA') },
+        { key: 'patch', label: 'Copiar como patch', hint: 'Formato git format-patch, listo para git am', run: () => void copyPatch([r]) },
         { key: 'branch', label: 'Crear rama aquí', disabled: busy, run: () => setInline({ kind: 'branch', hash: r.hash, short: r.short }) },
         { key: 'tag', label: 'Crear tag aquí', disabled: busy, run: () => setInline({ kind: 'tag', hash: r.hash, short: r.short }) },
         {
@@ -847,6 +858,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
       out.push({ key: 'cmp2', label: 'Comparar los dos', run: () => onCompare(selRows[1].hash, selRows[0].hash) })
     }
     out.push({ key: 'copy', label: 'Copiar SHAs', run: () => void copy(selRows.map((r) => r.hash).join('\n'), 'SHAs') })
+    out.push({ key: 'patch', label: `Copiar ${selRows.length} commits como patch`, hint: 'Del más viejo al más nuevo, listo para git am', run: () => void copyPatch(selRows) })
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selRows, busy, dirty, p.branch, onShowCommit, onCompare])

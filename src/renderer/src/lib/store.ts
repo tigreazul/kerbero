@@ -2,11 +2,39 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Theme } from './theme'
 
-export type Rail = 'proyectos' | 'cambios' | 'ajustes'
+export type Rail = 'proyectos' | 'cambios' | 'buscar' | 'ajustes'
 export type Tab = 'agente' | 'terminal' | 'git' | 'info'
 export type View = 'todos' | 'activo' | 'pausado' | 'archivado' | 'dirty' | 'enviar' | 'traer' | 'sinremoto' | 'operacion'
 export type Sort = 'reciente' | 'nombre'
-export type GitView = 'cambios' | 'historial' | 'grafo' | 'ramas' | 'stash' | 'worktrees' | 'comparar' | 'archivo' | 'remotos' | 'actividad'
+export type GitView =
+  | 'cambios'
+  | 'historial'
+  | 'grafo'
+  | 'ramas'
+  | 'stash'
+  | 'worktrees'
+  | 'submodulos'
+  | 'lfs'
+  | 'comparar'
+  | 'archivo'
+  | 'remotos'
+  | 'actividad'
+
+/** Algo que la pestaña Git del proyecto debe abrir o hacer (desde la paleta, la búsqueda…). */
+export type GitIntent =
+  | { kind: 'commit'; hash: string }
+  | { kind: 'file'; file: string; rev?: string; line?: number }
+  | { kind: 'compare'; a?: string; b?: string; file?: string; line?: number | null }
+  | { kind: 'view'; view: GitView }
+  | {
+      kind: 'action'
+      action: 'fetch' | 'pull' | 'push' | 'switchBranch' | 'review' | 'prText' | 'commitFocus' | 'compose' | 'undo' | 'redo'
+      /** switchBranch: rama a la que cambiar (sin ella se abre el menú). */
+      branch?: string
+    }
+
+/** Un pedido para Git más viejo que esto ya no se atiende (el usuario siguió con otra cosa). */
+export const INTENT_TTL = 5000
 
 export interface TermSession {
   id: string
@@ -53,6 +81,10 @@ interface State {
   /** Ancho (px) del panel de archivos en Git › Cambios. */
   gitSplit: number
   toasts: Toast[]
+  /** Pedido pendiente para la pestaña Git (cada consumidor atiende sus tipos y lo borra). */
+  gitIntent: { projectId: number; n: number; at: number; intent: GitIntent } | null
+  /** Abre el proyecto en Git y deja el pedido para que lo atienda. */
+  openGit: (projectId: number, intent?: GitIntent) => void
   set: (p: Partial<State>) => void
   select: (id: number, tab?: Tab) => void
   toggleGroup: (name: string) => void
@@ -86,8 +118,17 @@ export const useStore = create<State>()(
       gitView: 'cambios',
       gitSplit: 400,
       toasts: [],
+      gitIntent: null,
+      openGit: (projectId, intent) =>
+        set({
+          selectedId: projectId,
+          rail: 'proyectos',
+          tab: 'git',
+          gitIntent: intent ? { projectId, n: (get().gitIntent?.n ?? 0) + 1, at: Date.now(), intent } : null
+        }),
       set: (p) => set(p),
-      select: (id, tab) => set({ selectedId: id, rail: 'proyectos', ...(tab ? { tab } : {}) }),
+      // Cambiar de proyecto descarta un pedido pendiente para Git (no debe dispararse después).
+      select: (id, tab) => set({ selectedId: id, rail: 'proyectos', gitIntent: null, ...(tab ? { tab } : {}) }),
       toggleGroup: (name) => set({ collapsed: { ...get().collapsed, [name]: !get().collapsed[name] } }),
       toast: (text, kind = 'ok', action) => {
         const id = ++toastId

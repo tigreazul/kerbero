@@ -92,6 +92,11 @@ pub async fn remove_root(pool: &SqlitePool, id: i64) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    // Los comandos de esos proyectos se van con ellos: su id podría reutilizarse.
+    sqlx::query("DELETE FROM custom_commands WHERE scope = 'project' AND target IN (SELECT CAST(id AS TEXT) FROM projects WHERE root_id = ?)")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM projects WHERE root_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM roots WHERE id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM groups WHERE name NOT IN (SELECT DISTINCT group_name FROM projects)")

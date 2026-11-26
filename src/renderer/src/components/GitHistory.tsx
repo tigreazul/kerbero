@@ -770,6 +770,7 @@ function CommitDiff({ p, hash, f, merge }: { p: Project; hash: string; f: Change
       error={diff.isError ? errText(diff.error) : undefined}
       title={merge ? `${f.path} · contra el primer padre` : f.path}
       path={f.path}
+      imageCtx={{ projectId: p.id, b: hash }}
       emptyText={f.binary ? 'Archivo binario: sin diff de texto' : 'Sin diferencias de texto'}
     />
   )
@@ -807,6 +808,15 @@ function Detail({ p, hash, run, busy, locals, onSelect, onOpenFile, onCompare }:
     try {
       await navigator.clipboard.writeText(text)
       toast(done)
+    } catch (e) {
+      toast(errText(e), 'error')
+    }
+  }
+
+  const copyPatch = async (): Promise<void> => {
+    try {
+      const text = await rpc<string>('git.formatPatch', { projectId: p.id, revs: [hash] })
+      await copy(text, 'Patch copiado al portapapeles')
     } catch (e) {
       toast(errText(e), 'error')
     }
@@ -920,6 +930,14 @@ function Detail({ p, hash, run, busy, locals, onSelect, onOpenFile, onCompare }:
                 className="rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[12px] text-link hover:bg-hover"
               >
                 Copiar mensaje
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyPatch()}
+                title="Copia el commit en formato git format-patch, listo para git am"
+                className="rounded-md border-0 bg-transparent px-1.5 py-0.5 text-[12px] text-link hover:bg-hover"
+              >
+                Copiar como patch
               </button>
               <SigBadge sig={d.sig} signer={d.signer} />
             </div>

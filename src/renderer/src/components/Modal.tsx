@@ -1,4 +1,6 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+
+const stack: symbol[] = []
 
 /** Modal fijo con overlay: clic fuera o Escape cierran. `wide` para paneles grandes. */
 export default function Modal({
@@ -12,9 +14,22 @@ export default function Modal({
   children: ReactNode
   width?: number
 }) {
+  // Pila de modales: Escape cierra solo el de arriba.
+  const id = useRef(Symbol('modal'))
+  useEffect(() => {
+    const me = id.current
+    stack.push(me)
+    return () => {
+      const i = stack.lastIndexOf(me)
+      if (i >= 0) stack.splice(i, 1)
+    }
+  }, [])
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && stack[stack.length - 1] === id.current) {
+        e.stopPropagation()
+        onClose()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

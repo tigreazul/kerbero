@@ -12,6 +12,7 @@ import {
   type ReactNode
 } from 'react'
 import { buildPatch, highlightTokens, parseDiff, useDiffPrefs, wordDiff, type DiffFile, type DiffHunk, type DiffLine } from '../lib/diff'
+import ImageDiff, { isImagePath } from './ImageDiff'
 import { Button, Segmented } from './ui'
 
 type Actions = 'stage' | 'unstage' | null
@@ -30,6 +31,21 @@ export interface DiffViewerProps {
   emptyText?: string
   /** Línea del lado nuevo a la que saltar y resaltar brevemente (p. ej. un hallazgo de revisión). */
   focusLine?: number | null
+  /**
+   * Contexto para mostrar las imágenes como imagen (git.imagePair) en lugar del texto del diff.
+   * Mismo significado que en git.imagePair: sin a/b, cambios locales (con `staged`, el índice);
+   * solo `b`, el diff de ese commit; `a` y `b`, entre dos revisiones.
+   */
+  imageCtx?: ImageCtx
+}
+
+export interface ImageCtx {
+  projectId: number
+  a?: string
+  b?: string
+  staged?: boolean
+  /** `b` alternativo para archivos nuevos que no estén en `b` (sin seguimiento de un stash). */
+  newFilesB?: string
 }
 
 /** Resaltado temporal de la fila enfocada con `focusLine`. */
@@ -49,6 +65,7 @@ const MODES: Record<Op, ApplyMode> = {
 type Row =
   | { t: 'file'; f: number }
   | { t: 'note'; f: number; text: string }
+  | { t: 'image'; f: number }
   | { t: 'hunk'; f: number; h: number }
   | { t: 'line'; f: number; h: number; l: number; pair: number }
   | { t: 'split'; f: number; h: number; a: number; b: number }
@@ -113,11 +130,16 @@ function pairHunk(h: DiffHunk): { pairs: { a: number; b: number; meta?: number }
   return { pairs, partner }
 }
 
-function buildRows(files: DiffFile[], split: boolean, collapsed: Set<number>): Row[] {
+function buildRows(files: DiffFile[], split: boolean, collapsed: Set<number>, images: boolean, fallback?: string): Row[] {
   const rows: Row[] = []
   files.forEach((file, f) => {
     rows.push({ t: 'file', f })
     if (collapsed.has(f)) return
+    // Imágenes: se ven como imagen; las de texto (SVG) conservan además sus hunks.
+    if (images && isImagePath(fileName(file, fallback))) {
+      rows.push({ t: 'image', f })
+      if (file.binary) return
+    }
     if (file.binary) rows.push({ t: 'note', f, text: 'Archivo binario: no se muestra su contenido.' })
     else if (isCombined(file)) rows.push({ t: 'note', f, text: 'Diff combinado (conflicto): no se puede mostrar aquí.' })
     else if (!file.hunks.length) {
@@ -605,7 +627,8 @@ export default function DiffViewer({
   onApply,
   busy = false,
   emptyText = 'Sin diferencias',
-  focusLine = null
+  focusLine = null,
+  imageCtx
 }: DiffViewerProps) {
   const prefs = useDiffPrefs()
   const files = useMemo(() => parseDiff(text), [text])
@@ -631,7 +654,8 @@ export default function DiffViewer({
     anchor.current = null
   }, [text])
 
-  const rows = useMemo(() => buildRows(files, prefs.split, collapsed), [files, prefs.split, collapsed])
+  const hasImg = !!imageCtx
+  const rows = useMemo(() => buildRows(files, prefs.split, collapsed, hasImg, path), [files, prefs.split, collapsed, hasImg, path])
   const hunkOk = useMemo(() => files.map((file) => file.hunks.map((h) => !file.binary && !isCombined(file) && complete(h))), [files])
 
   // Orden de las líneas seleccionables por archivo, para rangos con Shift.
@@ -881,6 +905,24 @@ export default function DiffViewer({
             {r.text}
           </div>
         )
+      case 'image': {
+        const file = files[r.f]!
+        const name = fileName(file, path)
+        return (
+          <div key={`i${r.f}`} data-row={i} className="col-span-full">
+            <ImageDiff
+              key={`${name}|${file.oldPath ?? ''}`}
+              projectId={imageCtx!.projectId}
+              file={name}
+              oldFile={file.renamed && file.oldPath ? file.oldPath : undefined}
+              a={imageCtx!.a}
+              b={imageCtx!.b}
+              staged={imageCtx!.staged}
+              altB={file.isNew ? imageCtx!.newFilesB : undefined}
+            />
+          </div>
+        )
+      }
       case 'hunk':
         return (
           <HunkRow
@@ -1075,6 +1117,8 @@ export default function DiffViewer({
           <div className="p-6 text-center text-[13px] text-muted">Cargando…</div>
         ) : error ? (
           <div className="selectable m-4 rounded-lg border border-danger-line bg-danger-bg px-3 py-2 text-[12.5px] text-danger">{error}</div>
+        ) : empty && imageCtx && isImagePath(path) ? (
+          <ImageDiff key={path} projectId={imageCtx.projectId} file={path!} a={imageCtx.a} b={imageCtx.b} staged={imageCtx.staged} />
         ) : empty ? (
           <div className="p-6 text-center text-[13px] text-muted">{emptyText}</div>
         ) : (

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { CommitInfo, CommitOpts, FileChange, GitStatus, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { useAgentSessions, usePatchProject, useProvider } from '../lib/queries'
-import { useStore } from '../lib/store'
+import { useStore, INTENT_TTL } from '../lib/store'
 import CommitComposer from './CommitComposer'
 import { fmtSize } from './GitChanges'
 import { GitIdentityLine } from './GitRemotes'
@@ -62,6 +62,27 @@ export default function GitCommitBox({
   const all = staged.length === 0 && !amend
   const count = all ? pending : staged.length
   const canCommit = !busy && !op && (count > 0 || amend) && (message.trim().length > 0 || amend)
+
+  // Pedidos desde la paleta de comandos: enfocar el mensaje o abrir el compositor.
+  const intent = useStore((s) => s.gitIntent)
+  useEffect(() => {
+    if (!intent || intent.projectId !== p.id || intent.intent.kind !== 'action') return
+    if (useStore.getState().gitIntent?.n !== intent.n) return // ya atendido (StrictMode)
+    if (Date.now() - intent.at > INTENT_TTL) return void useStore.setState({ gitIntent: null })
+    const action = intent.intent.action
+    if (action !== 'commitFocus' && action !== 'compose') return
+    if (!st) return // se espera al estado para decidir igual que el botón
+    useStore.setState({ gitIntent: null })
+    if (action === 'commitFocus') {
+      // Tras cerrar la paleta, para que nada le robe el foco.
+      requestAnimationFrame(() => area.current?.focus())
+      return
+    }
+    if (pending === 0) return toast('No hay cambios sin commitear para dividir.', 'error')
+    if (busy || op) return toast(op ? 'Termina primero la operación en curso.' : 'Espera a que termine la operación git en curso.', 'error')
+    setComposing(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent?.n, p.id, !!st])
 
   const toggleAmend = (on: boolean): void => {
     setAmend(on)

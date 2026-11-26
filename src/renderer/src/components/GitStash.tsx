@@ -368,6 +368,7 @@ function Detail({ p, s, run, busy }: { p: Project; s: StashEntry; run: RunGit; b
           error={show.isError ? errText(show.error) : null}
           title={`Cambios de ${s.selector}`}
           emptyText="Este stash no tiene cambios para mostrar"
+          imageCtx={{ projectId: p.id, b: s.hash, newFilesB: `${s.hash}^3` }}
         />
       </div>
     </div>

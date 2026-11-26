@@ -14,7 +14,12 @@ const api: KerberoApi = {
   openPath: (path) => ipcRenderer.invoke('host:openPath', path),
   openInEditor: (path) => ipcRenderer.invoke('host:openInEditor', path),
   confirm: (opts) => ipcRenderer.invoke('host:confirm', opts),
-  setTheme: (theme) => ipcRenderer.invoke('host:setTheme', theme)
+  setTheme: (theme) => ipcRenderer.invoke('host:setTheme', theme),
+  listEditors: () => ipcRenderer.invoke('host:listEditors'),
+  openIn: (req) => ipcRenderer.invoke('host:openIn', req),
+  setZoom: (level) => ipcRenderer.invoke('host:setZoom', level),
+  getZoom: () => ipcRenderer.invoke('host:getZoom'),
+  pickFile: () => ipcRenderer.invoke('host:pickFile')
 }
 
 contextBridge.exposeInMainWorld('kerbero', api)

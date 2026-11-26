@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, History, X } from "lucide-react";
+import { ArrowLeft, History, SquareArrowOutUpRight, X } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -13,6 +13,7 @@ import type { BlameLine, LineHistory, LogEntry, Project } from "@shared/types";
 import { errText, fmtAgo, fmtDate, rpc } from "../lib/api";
 import { highlightTokens, useDiffPrefs } from "../lib/diff";
 import DiffViewer from "./DiffViewer";
+import { openProjectIn } from "../lib/editors";
 import { Avatar, Button, Segmented } from "./ui";
 
 type Mode = "historial" | "blame";
@@ -317,11 +318,14 @@ function Blame({
   p,
   file,
   rev,
+  line,
   onShowCommit,
 }: {
   p: Project;
   file: string;
   rev?: string;
+  /** Línea a la que saltar al cargar (se resalta y queda seleccionada). */
+  line?: number;
   onShowCommit: (hash: string) => void;
 }) {
   // Sin revisión se anota HEAD (no el disco): así los números de línea coinciden con los
@@ -338,12 +342,18 @@ function Blame({
   const [anchor, setAnchor] = useState<number | null>(null);
   const [sel, setSel] = useState<Range | null>(null);
   const [histRange, setHistRange] = useState<Range | null>(null);
+  /** Línea a la que se saltó (marca más visible que la selección normal). */
+  const [target, setTarget] = useState<number | null>(null);
+  /** Clave del último salto hecho, para no repetirlo en cada render. */
+  const jumped = useRef<string | null>(null);
 
   // Al cambiar de archivo o revisión, vuelve arriba y limpia la selección.
   useEffect(() => {
     setSel(null);
     setAnchor(null);
     setHistRange(null);
+    setTarget(null);
+    jumped.current = null;
     setScrollTop(0);
     if (boxRef.current) boxRef.current.scrollTop = 0;
   }, [file, rev]);
@@ -356,6 +366,25 @@ function Blame({
     setViewH(el.clientHeight);
     return () => ro.disconnect();
   }, [q.isSuccess]);
+
+  // Salto a la línea pedida (una sola vez por archivo/revisión/línea), centrándola en la vista.
+  // La lista está virtualizada con filas de alto fijo: el desplazamiento es índice × ROW_H.
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!line || !el || !lines.length) return;
+    const key = `${file}:${rev ?? ""}:${line}`;
+    if (jumped.current === key) return;
+    jumped.current = key;
+    let idx = lines.findIndex((l) => l.line === line);
+    if (idx < 0) idx = Math.min(lines.length, Math.max(1, line)) - 1;
+    const n = lines[idx]!.line || idx + 1;
+    const top = Math.max(0, idx * ROW_H - el.clientHeight / 2 + ROW_H / 2);
+    el.scrollTop = top;
+    setScrollTop(el.scrollTop);
+    setAnchor(n);
+    setSel({ start: n, end: n });
+    setTarget(n);
+  }, [line, lines, file, rev]);
 
   // Inicio de grupo (líneas consecutivas del mismo commit) y antigüedad normalizada 0..1.
   const meta = useMemo(() => {
@@ -378,6 +407,7 @@ function Blame({
   const width = Math.max(3, String(lines.length).length);
 
   const onNum = (e: MouseEvent, n: number): void => {
+    setTarget(null);
     if (e.shiftKey && anchor != null) {
       setSel({ start: Math.min(anchor, n), end: Math.max(anchor, n) });
     } else {
@@ -413,10 +443,12 @@ function Blame({
     const showInfo = start || i === firstVisible;
     const selected = !!sel && n >= sel.start && n <= sel.end;
     const local = isUncommitted(l.hash);
+    const isTarget = target === n;
     rows.push(
       <div
         key={i}
-        className={`absolute left-0 flex w-max min-w-full ${selected ? "bg-sel-soft" : ""} ${start && i > 0 ? "border-t border-line-soft" : ""}`}
+        aria-current={isTarget ? "location" : undefined}
+        className={`absolute left-0 flex w-max min-w-full ${isTarget ? "bg-sel" : selected ? "bg-sel-soft" : ""} ${start && i > 0 ? "border-t border-line-soft" : ""}`}
         style={{ top: i * ROW_H, height: ROW_H }}
       >
         <span
@@ -536,11 +568,13 @@ export default function GitFileView(props: {
   p: Project;
   file: string;
   rev?: string;
+  /** Línea a mostrar (abre Blame en esa línea). */
+  line?: number;
   onBack: () => void;
   onShowCommit: (hash: string) => void;
 }) {
-  const { p, file, rev, onBack, onShowCommit } = props;
-  const [mode, setMode] = useState<Mode>("historial");
+  const { p, file, rev, line, onBack, onShowCommit } = props;
+  const [mode, setMode] = useState<Mode>(line ? "blame" : "historial");
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-none items-center gap-3 border-b border-line-soft px-3.5 py-2">
@@ -554,6 +588,15 @@ export default function GitFileView(props: {
         >
           {file}
         </span>
+        <Button
+          size="sm"
+          title={rev ? "Abre la versión actual del archivo (no la de esa revisión)" : line ? `Abrir en el editor en la línea ${line}` : "Abrir en el editor"}
+          // En otra revisión los números de línea no corresponden al archivo del disco.
+          onClick={() => void openProjectIn(p, { file, line: rev ? undefined : line })}
+        >
+          <SquareArrowOutUpRight size={13} aria-hidden />
+          Abrir en el editor
+        </Button>
         <Segmented<Mode>
           value={mode}
           onChange={setMode}
@@ -566,7 +609,13 @@ export default function GitFileView(props: {
       {mode === "historial" ? (
         <FileHistory p={p} file={file} onShowCommit={onShowCommit} />
       ) : (
-        <Blame p={p} file={file} rev={rev} onShowCommit={onShowCommit} />
+        <Blame
+          p={p}
+          file={file}
+          rev={rev}
+          line={line}
+          onShowCommit={onShowCommit}
+        />
       )}
     </div>
   );
