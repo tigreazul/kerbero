@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { GitBranch } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Commit, FileChange, GitStatus, Project } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
@@ -8,6 +7,8 @@ import { runInTerminal } from '../lib/terminals'
 import { usePatchProject, useProvider } from '../lib/queries'
 import { useStore } from '../lib/store'
 import { ActivityPanel, RunningOps } from './GitActivity'
+import { GitIdentityLine, GitRemotes } from './GitRemotes'
+import GitToolbar from './GitToolbar'
 import { Button, SectionLabel } from './ui'
 
 /** Último comando git del repo que terminó con error (para saber en qué paso falló). */
@@ -60,7 +61,6 @@ export default function GitTab({ project: p }: { project: Project }) {
   const [off, setOff] = useState<Record<string, boolean>>({})
   const [message, setMessage] = useState('')
   const [open, setOpen] = useState<string | null>(null)
-  const [showBranches, setShowBranches] = useState(false)
 
   const status = useQuery({
     queryKey: ['git', p.id, 'status'],
@@ -72,12 +72,6 @@ export default function GitTab({ project: p }: { project: Project }) {
     queryFn: () => rpc<Commit[]>('git.log', { projectId: p.id, limit: 30 }),
     enabled: p.hasGit
   })
-  const branches = useQuery({
-    queryKey: ['git', p.id, 'branches'],
-    queryFn: () => rpc<string[]>('git.branches', { projectId: p.id }),
-    enabled: p.hasGit && showBranches
-  })
-
   const files = status.data?.files ?? []
 
   // El repo pudo cambiar desde fuera: si el conteo guardado no coincide, se refresca el proyecto.
@@ -186,15 +180,6 @@ export default function GitTab({ project: p }: { project: Project }) {
     })
   }
 
-  const push = async (): Promise<void> => {
-    const ok = await window.kerbero.confirm({
-      message: `¿Enviar la rama ${status.data?.branch ?? ''} al remoto?`,
-      detail: status.data?.ahead ? `${status.data.ahead} commit(s) por enviar.` : undefined,
-      confirmLabel: 'Push'
-    })
-    if (ok) run.mutate({ method: 'git.push', done: 'Push completado' })
-  }
-
   const discard = async (): Promise<void> => {
     const ok = await window.kerbero.confirm({
       message: `¿Descartar los cambios de ${selected.length} archivo(s)?`,
@@ -240,51 +225,13 @@ export default function GitTab({ project: p }: { project: Project }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-[22px] py-6">
       <div className="mx-auto flex max-w-[860px] flex-col gap-6">
-        <div className="relative flex items-center gap-2 font-mono text-[12.5px] font-medium text-ink-2">
-          <GitBranch size={14} strokeWidth={2} className="flex-none" />
-          <span className="truncate">{st?.branch ?? p.branch ?? 'sin rama'}</span>
-          {st?.upstream ? (
-            <span className="font-normal text-muted">
-              ↑{st.ahead} ↓{st.behind}
-            </span>
-          ) : (
-            st && <span className="font-normal text-muted">sin remoto asociado</span>
-          )}
-          <span className="flex-1" />
-          <Button size="sm" disabled={busy} onClick={() => run.mutate({ method: 'git.pull', done: 'Pull completado' })}>
-            Pull
-          </Button>
-          <Button size="sm" disabled={busy} onClick={() => void push()}>
-            Push
-          </Button>
-          <Button size="sm" disabled={busy} aria-expanded={showBranches} onClick={() => setShowBranches(!showBranches)}>
-            Cambiar rama
-          </Button>
-          {showBranches && (
-            <>
-              <div className="fixed inset-0 z-10" onClick={() => setShowBranches(false)} />
-              <div className="absolute top-9 right-0 z-20 max-h-64 w-60 overflow-y-auto rounded-[10px] border border-field bg-card p-1.5 shadow-[0_12px_32px_-12px_rgba(20,24,30,.35)]">
-                {(branches.data ?? []).map((b) => (
-                  <button
-                    key={b}
-                    type="button"
-                    disabled={b === st?.branch}
-                    onClick={() => {
-                      setShowBranches(false)
-                      run.mutate({ method: 'git.switch', params: { branch: b }, done: `Rama ${b}` })
-                    }}
-                    className={`block w-full truncate rounded-md border-0 px-2 py-1.5 text-left font-mono text-[12px] ${
-                      b === st?.branch ? 'bg-seg font-semibold opacity-100!' : 'bg-transparent hover:bg-hover'
-                    }`}
-                  >
-                    {b}
-                  </button>
-                ))}
-                {branches.data?.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted">Sin ramas</div>}
-              </div>
-            </>
-          )}
-        </div>
+        <GitToolbar
+          p={p}
+          st={st}
+          dirty={files.length}
+          busy={busy}
+          run={(method, params, done) => run.mutate({ method, params, done })}
+        />
 
         <RunningOps repo={p.path} />
 
@@ -434,6 +381,9 @@ export default function GitTab({ project: p }: { project: Project }) {
                   Descartar cambios
                 </Button>
               </div>
+              <div className="mt-2.5">
+                <GitIdentityLine p={p} busy={busy} run={(method, params, done) => run.mutate({ method, params, done })} />
+              </div>
             </div>
           </div>
         ) : (
@@ -461,6 +411,8 @@ export default function GitTab({ project: p }: { project: Project }) {
             {log.data?.length === 0 && <div className="px-[13px] py-2.5 text-[12.5px] text-muted">Sin commits todavía</div>}
           </div>
         </div>
+
+        <GitRemotes p={p} busy={busy} run={(method, params, done) => run.mutate({ method, params, done })} />
 
         <ActivityPanel repo={p.path} projectId={p.id} />
       </div>

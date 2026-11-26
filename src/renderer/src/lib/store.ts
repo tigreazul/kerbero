@@ -4,7 +4,7 @@ import type { Theme } from './theme'
 
 export type Rail = 'proyectos' | 'cambios' | 'ajustes'
 export type Tab = 'agente' | 'terminal' | 'git' | 'info'
-export type View = 'todos' | 'activo' | 'pausado' | 'archivado' | 'dirty'
+export type View = 'todos' | 'activo' | 'pausado' | 'archivado' | 'dirty' | 'enviar' | 'traer' | 'sinremoto' | 'operacion'
 export type Sort = 'reciente' | 'nombre'
 
 export interface TermSession {

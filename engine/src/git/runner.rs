@@ -167,8 +167,33 @@ fn base(path: Option<&str>, kind: Kind) -> Command {
     c
 }
 
+/// Otra CLI (gh, glab) sin preguntas interactivas, con el repo como directorio actual.
+fn tool(program: &str, path: Option<&str>) -> Command {
+    let mut c = Command::new(program);
+    if let Some(p) = path {
+        c.current_dir(p);
+    }
+    c.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_PROMPT", "1")
+        .env("NO_COLOR", "1")
+        .env("GIT_EDITOR", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    c
+}
+
 async fn signal_group(pid: u32, sig: &str) {
-    let _ = Command::new("kill").args([sig, "--", &format!("-{pid}")]).stdin(Stdio::null()).status().await;
+    let _ = Command::new("kill")
+        .args([sig, "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
 }
 
 /// Detiene git y todo su grupo de procesos (helpers de transporte, ssh, hooks).
@@ -205,7 +230,7 @@ async fn ssh_command(path: Option<&str>) -> Option<String> {
 }
 
 /// Oculta usuario y contraseña de URLs para que no queden en el registro.
-fn redact(arg: &str) -> String {
+pub(crate) fn redact(arg: &str) -> String {
     if let Some(i) = arg.find("://") {
         let rest = &arg[i + 3..];
         let host_end = rest.find('/').unwrap_or(rest.len());
@@ -290,6 +315,8 @@ pub struct Opts<'a> {
     pub auto: bool,
     /// Ruta con la que se registra la actividad cuando no hay repo todavía (clone → destino).
     pub label: Option<&'a str>,
+    /// Ejecuta otra CLI (gh, glab) en lugar de git, con `path` como directorio actual.
+    pub program: Option<&'a str>,
 }
 
 /// Ejecuta git y devuelve stdout/stderr. Falla si git sale con error, se queda sin dar
@@ -301,9 +328,12 @@ pub async fn exec<S: AsRef<str>>(path: Option<&str>, args: &[S], kind: Kind) -> 
 
 pub async fn exec_opts<S: AsRef<str>>(path: Option<&str>, args: &[S], kind: Kind, opts: Opts<'_>) -> Result<Output> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
-    let mut c = base(path, kind);
+    let mut c = match opts.program {
+        Some(pr) => tool(pr, path),
+        None => base(path, kind),
+    };
     c.args(&args);
-    if kind == Kind::Net {
+    if kind == Kind::Net && opts.program.is_none() {
         if let Some(ssh) = ssh_command(path).await {
             c.env("GIT_SSH_COMMAND", ssh);
         }
@@ -318,7 +348,7 @@ pub async fn exec_opts<S: AsRef<str>>(path: Option<&str>, args: &[S], kind: Kind
         let a = Activity {
             id,
             repo: repo.clone(),
-            command: std::iter::once("git".to_string()).chain(args.iter().map(|a| shown(a))).collect::<Vec<_>>().join(" "),
+            command: std::iter::once(opts.program.unwrap_or("git").to_string()).chain(args.iter().map(|a| shown(a))).collect::<Vec<_>>().join(" "),
             kind: kind.label(),
             auto: opts.auto,
             started_at: crate::now(),
@@ -363,7 +393,7 @@ pub async fn exec_opts<S: AsRef<str>>(path: Option<&str>, args: &[S], kind: Kind
         Ok(ch) => ch,
         Err(e) => {
             finish("error", None, "", &e.to_string());
-            bail!("no se pudo ejecutar git: {e}");
+            bail!("no se pudo ejecutar {}: {e}", opts.program.unwrap_or("git"));
         }
     };
     let mut so = child.stdout.take().ok_or_else(|| anyhow!("sin stdout"))?;

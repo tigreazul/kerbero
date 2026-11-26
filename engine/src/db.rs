@@ -312,3 +312,24 @@ pub async fn search(pool: &SqlitePool, q: &str) -> Result<Vec<i64>> {
             .await?;
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
+
+pub async fn get_setting(pool: &SqlitePool, key: &str) -> Result<Option<Value>> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT value FROM settings WHERE key = ?").bind(key).fetch_optional(pool).await?;
+    Ok(row.and_then(|r| serde_json::from_str(&r.0).ok()))
+}
+
+pub async fn set_setting(pool: &SqlitePool, key: &str, value: &Value) -> Result<()> {
+    sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind(key)
+        .bind(value.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Proyectos con git que se pueden operar en segundo plano o en lote.
+pub async fn git_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
+    let sql = format!("SELECT {COLS} FROM projects WHERE has_git = 1 AND missing = 0 AND hidden = 0");
+    Ok(sqlx::query_as(&sql).fetch_all(pool).await?)
+}

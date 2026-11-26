@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { errText, rpc } from '../lib/api'
 import { useAppInfo, useProvider, useRoots, useScan } from '../lib/queries'
 import { useStore } from '../lib/store'
+import GitSettings from './GitSettings'
 import { Button, SectionLabel, Segmented } from './ui'
 
 export default function SettingsView() {
@@ -126,6 +127,8 @@ export default function SettingsView() {
               proveedor elegido.
             </p>
           </section>
+
+          <GitSettings />
 
           <section>
             <SectionLabel>Acerca de</SectionLabel>

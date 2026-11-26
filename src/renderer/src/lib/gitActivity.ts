@@ -1,14 +1,16 @@
 import { create } from 'zustand'
-import type { EngineEvent, GitActivity, GitProgress } from '@shared/types'
+import type { BulkItem, EngineEvent, GitActivity, GitProgress } from '@shared/types'
 import { rpc } from './api'
 
 interface State {
   /** Por id; se rellena con `git.activity` del motor y con la carga inicial. */
   items: Record<number, GitActivity>
   progress: Record<number, GitProgress>
+  /** Estado de cada proyecto en la última acción en lote (por projectId). */
+  bulk: Record<number, BulkItem>
 }
 
-export const useGitActivity = create<State>(() => ({ items: {}, progress: {} }))
+export const useGitActivity = create<State>(() => ({ items: {}, progress: {}, bulk: {} }))
 
 const MAX = 300
 
@@ -38,7 +40,7 @@ export async function clearActivity(projectId?: number): Promise<void> {
 
 /** El motor se reinició: lo que estaba en curso murió con él y sus ids se reutilizarán. */
 export function resetActivity(): void {
-  useGitActivity.setState({ items: {}, progress: {} })
+  useGitActivity.setState({ items: {}, progress: {}, bulk: {} })
 }
 
 /** Enruta eventos git.* del motor. */
@@ -53,6 +55,9 @@ export function handleGitEvent(ev: EngineEvent): void {
         return { progress }
       })
     }
+  } else if (ev.method === 'git.bulkItem') {
+    const b = ev.params as BulkItem
+    useGitActivity.setState((s) => ({ bulk: { ...s.bulk, [b.projectId]: b } }))
   } else if (ev.method === 'git.progress') {
     const p = ev.params as GitProgress
     useGitActivity.setState((s) => ({ progress: { ...s.progress, [p.id]: p } }))

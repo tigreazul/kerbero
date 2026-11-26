@@ -2,12 +2,12 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **14 / 128**
+Progreso: **28 / 128**
 
 | Fase | Hechos |
 |---|---|
 | 0 Fundamentos | 14 / 14 ✅ |
-| 1 Multiproyecto y remoto | 0 / 14 |
+| 1 Multiproyecto y remoto | 14 / 14 ✅ |
 | 2 GitTab, staging y commit | 0 / 17 |
 | 3 Historial y diff | 0 / 22 |
 | 4 Ramas, stash, worktrees | 0 / 16 |
@@ -38,20 +38,20 @@ Progreso: **14 / 128**
 
 ## Fase 1 — Centro de control remoto y multiproyecto
 
-- [ ] 1.1 Fetch manual (`git.fetch` + botón en cabecera)
-- [ ] 1.2 Auto-fetch periódico configurable (intervalo, on/off, alcance)
-- [ ] 1.3 Badges ↑↓ / sin upstream / operación en curso en Sidebar
-- [ ] 1.4 Vistas Sidebar: «Por enviar», «Atrasados», «Sin remoto», «Con conflicto»
-- [ ] 1.5 Panel Cambios ampliado con pestañas y acciones por fila
-- [ ] 1.6 Acciones en lote: fetch / pull ff / push (`git.bulk`) con progreso
-- [ ] 1.7 Notificaciones nativas de macOS
-- [ ] 1.8 Modos de pull (ff-only, ff, rebase, merge) + autostash
-- [ ] 1.9 Diálogo «stash y reaplicar» al hacer pull o cambiar de rama
-- [ ] 1.10 Opciones de push (remoto/rama destino, set-upstream, force-with-lease, tags)
-- [ ] 1.11 Gestión de remotos (listar, agregar, quitar, renombrar, probar conexión)
-- [ ] 1.12 Publicar repo local en GitHub/GitLab (`gh` / `glab`)
-- [ ] 1.13 Abrir repo / commit / rama / compare en el hosting web
-- [ ] 1.14 Identidad git por grupo o proyecto + aviso de email incorrecto
+- [x] 1.1 Fetch manual (`git.fetch` + botón en cabecera)
+- [x] 1.2 Auto-fetch periódico configurable (intervalo, on/off, alcance; apagado por defecto)
+- [x] 1.3 Badges ↑↓ / sin upstream / operación en curso en Sidebar
+- [x] 1.4 Vistas Sidebar: «Por enviar», «Atrasados», «Sin remoto», «Con conflicto»
+- [x] 1.5 Panel Cambios ampliado con pestañas y acciones por fila
+- [x] 1.6 Acciones en lote: fetch / pull ff / push (`git.bulk`) con progreso
+- [x] 1.7 Notificaciones nativas de macOS
+- [x] 1.8 Modos de pull (ff-only, ff, rebase, merge) + autostash
+- [x] 1.9 Diálogo «stash y reaplicar» al hacer pull o cambiar de rama
+- [x] 1.10 Opciones de push (remoto/rama destino, set-upstream, force-with-lease + force-if-includes, follow-tags)
+- [x] 1.11 Gestión de remotos (listar, agregar, quitar, renombrar, probar conexión)
+- [x] 1.12 Publicar repo local en GitHub/GitLab (`gh` / `glab`) — probado con un `gh` simulado; glab sin probar con la CLI real
+- [x] 1.13 Abrir repo / commit / rama / compare en el hosting web
+- [x] 1.14 Identidad git por grupo o proyecto + aviso de email incorrecto
 
 ## Fase 2 — Rediseño de GitTab, staging y commit
 

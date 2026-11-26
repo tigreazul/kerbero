@@ -1,5 +1,6 @@
 //! Operaciones Git mediante la CLI del sistema.
 
+pub mod remote;
 pub mod runner;
 
 use anyhow::{anyhow, bail, Result};
@@ -73,11 +74,11 @@ pub struct RepoPaths {
     pub common_dir: PathBuf,
 }
 
-async fn read(path: &str, args: &[&str]) -> Result<String> {
+pub(crate) async fn read(path: &str, args: &[&str]) -> Result<String> {
     Ok(runner::exec(Some(path), args, Kind::Read).await?.stdout)
 }
 
-async fn write<S: AsRef<str>>(path: &str, args: &[S]) -> Result<String> {
+pub(crate) async fn write<S: AsRef<str>>(path: &str, args: &[S]) -> Result<String> {
     Ok(runner::exec(Some(path), args, Kind::Write).await?.stdout)
 }
 
@@ -350,13 +351,107 @@ pub async fn commit(path: &str, files: &[String], message: &str, push_after: boo
 }
 
 async fn push_locked(path: &str) -> Result<String> {
-    // Sin upstream se publica en origin con el mismo nombre de rama.
-    let has_upstream = read(path, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await.is_ok();
-    if has_upstream {
-        net(path, &["push", "--progress"]).await
-    } else {
-        net(path, &["push", "--progress", "-u", "origin", "HEAD"]).await
+    push_with_locked(path, &PushOpts::default()).await
+}
+
+#[derive(Default, Debug)]
+pub struct PushOpts {
+    /// Remoto destino; por defecto el del upstream (o `origin` si la rama no tiene).
+    pub remote: Option<String>,
+    /// Rama destino en el remoto; por defecto la del upstream o la misma rama.
+    pub branch: Option<String>,
+    pub set_upstream: bool,
+    /// `--force-with-lease`: reescribe el remoto solo si nadie más lo cambió desde el último fetch.
+    pub force_with_lease: bool,
+    /// `--follow-tags`: incluye los tags anotados que apuntan a los commits enviados.
+    pub tags: bool,
+}
+
+async fn valid_branch_name(path: &str, name: &str) -> bool {
+    !name.starts_with('-') && read(path, &["check-ref-format", "--branch", name]).await.is_ok()
+}
+
+/// Upstream de la rama actual según su configuración (`branch.<rama>.remote/merge`).
+pub(crate) enum Upstream {
+    /// Remoto y ref destino (`origin`, `refs/heads/feat/x`).
+    Remote(String, String),
+    /// Sigue a otra rama del mismo repo (`remote = .`): no hay remoto al que enviar.
+    Local(String),
+    None,
+}
+
+pub(crate) async fn upstream_of(path: &str) -> Upstream {
+    let Ok(branch) = read(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await else {
+        return Upstream::None;
+    };
+    let branch = branch.trim();
+    let get = |k: String| async move { read(path, &["config", "--get", &k]).await.ok().map(|s| s.trim().to_string()) };
+    let (Some(remote), Some(merge)) = (get(format!("branch.{branch}.remote")).await, get(format!("branch.{branch}.merge")).await) else {
+        return Upstream::None;
+    };
+    if remote == "." {
+        return Upstream::Local(merge.trim_start_matches("refs/heads/").to_string());
     }
+    if remote.is_empty() || !merge.starts_with("refs/heads/") {
+        return Upstream::None;
+    }
+    Upstream::Remote(remote, merge)
+}
+
+async fn push_with_locked(path: &str, o: &PushOpts) -> Result<String> {
+    let upstream = upstream_of(path).await;
+    if let (Upstream::Local(b), None) = (&upstream, &o.remote) {
+        bail!("la rama sigue a la rama local «{b}», no a un remoto: elige el remoto en Push → Opciones…");
+    }
+    let (up_remote, up_merge) = match &upstream {
+        Upstream::Remote(r, m) => (Some(r.clone()), Some(m.clone())),
+        _ => (None, None),
+    };
+    let has_upstream = up_remote.is_some();
+    let mut args: Vec<String> = vec!["push".into(), "--progress".into()];
+    if o.force_with_lease {
+        // Sin --force-if-includes, un fetch en segundo plano (auto-fetch) actualiza la ref
+        // remota y el lease deja de proteger commits ajenos que nunca viste.
+        args.push("--force-with-lease".into());
+        args.push("--force-if-includes".into());
+    }
+    if o.tags {
+        args.push("--follow-tags".into());
+    }
+    // Mismo remoto que el upstream y sin rama: se respeta la rama remota que sigue (puede
+    // llamarse distinto que la local).
+    let same_remote = o.remote.is_none() || o.remote == up_remote;
+    if same_remote && o.branch.is_none() {
+        if let (Some(remote), Some(merge)) = (up_remote.clone(), up_merge) {
+            // Refspec explícito: funciona aunque la rama remota se llame distinto (push.default=simple).
+            if o.set_upstream {
+                args.push("-u".into());
+            }
+            args.extend(["--".into(), remote, format!("HEAD:{merge}")]);
+            return Ok(net(path, &args.iter().map(String::as_str).collect::<Vec<_>>()).await?);
+        }
+        // Sin upstream se publica en origin con el mismo nombre de rama.
+        args.extend(["-u".into(), "origin".into(), "HEAD".into()]);
+        return Ok(net(path, &args.iter().map(String::as_str).collect::<Vec<_>>()).await?);
+    }
+    let remote = o.remote.clone().unwrap_or_else(|| "origin".into());
+    if !remote::remotes(path).await?.iter().any(|r| r.name == remote) {
+        bail!("no existe el remoto '{remote}'");
+    }
+    let refspec = match &o.branch {
+        Some(b) => {
+            if !valid_branch_name(path, b).await {
+                bail!("nombre de rama inválido: '{b}'");
+            }
+            format!("HEAD:refs/heads/{b}")
+        }
+        None => "HEAD".into(),
+    };
+    if o.set_upstream || !has_upstream {
+        args.push("-u".into());
+    }
+    args.extend(["--".into(), remote, refspec]);
+    net(path, &args.iter().map(String::as_str).collect::<Vec<_>>()).await
 }
 
 pub async fn push(path: &str) -> Result<String> {
@@ -364,9 +459,40 @@ pub async fn push(path: &str) -> Result<String> {
     push_locked(path).await
 }
 
-pub async fn pull(path: &str) -> Result<String> {
+pub async fn push_with(path: &str, o: &PushOpts) -> Result<String> {
     let _g = lock(path).await;
-    net(path, &["pull", "--ff-only", "--progress"]).await
+    push_with_locked(path, o).await
+}
+
+/// Modo de pull: `ff-only` (solo avanza), `merge` (crea merge si hace falta) o `rebase`.
+pub async fn pull(path: &str, mode: &str, autostash: bool) -> Result<String> {
+    let flag = match mode {
+        "ff-only" => "--ff-only",
+        "merge" => "--no-rebase",
+        "rebase" => "--rebase",
+        _ => bail!("modo de pull desconocido: {mode}"),
+    };
+    let mut args = vec!["pull", flag, "--progress"];
+    if autostash {
+        args.push("--autostash");
+    }
+    let _g = lock(path).await;
+    net(path, &args).await
+}
+
+/// Trae todos los remotos y poda ramas remotas borradas. `auto`: tarea en segundo plano,
+/// que se salta el repo si Kerbero ya está escribiendo en él.
+pub async fn fetch(path: &str, auto: bool) -> Result<String> {
+    let args = ["fetch", "--all", "--prune", "--progress"];
+    if auto {
+        let Some(_g) = runner::try_lock(path) else {
+            bail!("ocupado");
+        };
+        let opts = runner::Opts { auto: true, ..Default::default() };
+        return Ok(runner::exec_opts(Some(path), &args, Kind::Net, opts).await?.stdout);
+    }
+    let _g = lock(path).await;
+    net(path, &args).await
 }
 
 pub async fn init(path: &str) -> Result<String> {
@@ -376,9 +502,7 @@ pub async fn init(path: &str) -> Result<String> {
 
 /// Clona un repositorio. Solo transportes conocidos: `ext::` y similares pueden ejecutar comandos.
 pub async fn clone(url: &str, dest: &str) -> Result<String> {
-    let ok = ["https://", "http://", "ssh://", "git://", "file://", "/"].iter().any(|p| url.starts_with(p))
-        || (url.contains('@') && url.contains(':') && !url.starts_with('-') && !url.contains("::"));
-    if !ok || url.chars().any(char::is_whitespace) {
+    if !remote::valid_url(url) {
         bail!("URL de repositorio no admitida");
     }
     let args = ["-c", "protocol.ext.allow=never", "clone", "--progress", "--", url, dest];
@@ -402,12 +526,41 @@ pub async fn branches(path: &str) -> Result<Vec<String>> {
     Ok(out.lines().map(str::to_string).filter(|l| !l.is_empty() && !l.starts_with('(')).collect())
 }
 
-pub async fn switch(path: &str, branch: &str) -> Result<String> {
+/// Cambia de rama. Con `autostash`, guarda los cambios en un stash, cambia y los reaplica.
+pub async fn switch(path: &str, branch: &str, autostash: bool) -> Result<String> {
     if branch.starts_with('-') {
         bail!("nombre de rama inválido");
     }
     let _g = lock(path).await;
-    write(path, &["switch", branch]).await
+    if !autostash || status(path).await?.files.is_empty() {
+        return write(path, &["switch", "--", branch]).await;
+    }
+    let msg = format!("kerbero: cambios guardados al cambiar a {branch}");
+    let top = || async { read(path, &["rev-parse", "-q", "--verify", "refs/stash"]).await.ok().map(|s| s.trim().to_string()) };
+    let before = top().await;
+    write(path, &["stash", "push", "--include-untracked", "-m", &msg]).await?;
+    // `stash push` sale bien sin crear nada si no había qué guardar (p. ej. solo un submódulo
+    // sucio): en ese caso no hay que tocar los stashes del usuario.
+    let ours = top().await.filter(|s| Some(s) != before.as_ref());
+    // Saca exactamente el stash creado aquí, si sigue arriba.
+    let pop = || async {
+        match &ours {
+            Some(sha) if top().await.as_ref() == Some(sha) => write(path, &["stash", "pop", "stash@{0}"]).await,
+            Some(_) => bail!("el stash de Kerbero ya no es el último; aplícalo a mano"),
+            None => Ok(String::new()),
+        }
+    };
+    if let Err(e) = write(path, &["switch", "--", branch]).await {
+        // No se pudo cambiar: se devuelven los cambios a donde estaban.
+        let _ = pop().await;
+        return Err(e);
+    }
+    match pop().await {
+        Ok(o) => Ok(o),
+        Err(e) => bail!(
+            "se cambió a {branch}, pero tus cambios chocan con esa rama: quedaron aplicados con conflictos y siguen guardados en el stash («{msg}»).\n{e}"
+        ),
+    }
 }
 
 /// Descarta cambios de los archivos indicados. Destructivo: el host debe confirmar antes.
@@ -538,6 +691,250 @@ mod tests {
         op_action(p, "abort").await.unwrap();
         assert_eq!(status(p).await.unwrap().op_state, None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Repo con remoto bare local y la rama main publicada.
+    fn repo_with_remote(name: &str) -> (PathBuf, PathBuf) {
+        let d = repo(name);
+        let remote = std::env::temp_dir().join(format!("kerbero-test-{name}-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&remote);
+        StdCommand::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(&remote).output().unwrap();
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")] {
+            sh(&d, &["config", k, v]);
+        }
+        sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&d, &["push", "-q", "-u", "origin", "main"]);
+        (d, remote)
+    }
+
+    fn clone_of(remote: &Path, name: &str) -> PathBuf {
+        let c = std::env::temp_dir().join(format!("kerbero-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&c);
+        StdCommand::new("git").args(["clone", "-q"]).arg(remote).arg(&c).output().unwrap();
+        for (k, v) in [("user.name", "o"), ("user.email", "o@o"), ("commit.gpgsign", "false")] {
+            sh(&c, &["config", k, v]);
+        }
+        c
+    }
+
+    #[tokio::test]
+    async fn fetch_pull_modes_and_autostash() {
+        let (d, remote) = repo_with_remote("pull");
+        let other = clone_of(&remote, "pull-other");
+        std::fs::write(other.join("b.txt"), "remoto\n").unwrap();
+        sh(&other, &["add", "."]);
+        sh(&other, &["commit", "-qm", "remoto"]);
+        sh(&other, &["push", "-q"]);
+
+        let p = d.to_str().unwrap();
+        fetch(p, false).await.unwrap();
+        let s = summary(p).await;
+        assert_eq!(s.behind, 1);
+        assert!(s.last_fetch_at.is_some());
+
+        // Cambio local sin commitear en otro archivo: ff-only con autostash lo conserva.
+        std::fs::write(d.join("a.txt"), "local\n").unwrap();
+        pull(p, "ff-only", true).await.unwrap();
+        let s = summary(p).await;
+        assert_eq!((s.behind, s.dirty_count), (0, 1));
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "local\n");
+        assert!(pull(p, "otro", false).await.is_err());
+
+        // Divergencia: ff-only falla, rebase la resuelve.
+        sh(&d, &["commit", "-qam", "local"]);
+        std::fs::write(other.join("c.txt"), "x\n").unwrap();
+        sh(&other, &["add", "."]);
+        sh(&other, &["commit", "-qm", "otro"]);
+        sh(&other, &["push", "-q"]);
+        assert!(pull(p, "ff-only", false).await.is_err());
+        pull(p, "rebase", false).await.unwrap();
+        let s = summary(p).await;
+        assert_eq!((s.ahead, s.behind), (1, 0));
+
+        // Auto-fetch se salta el repo si Kerbero está escribiendo en él.
+        let g = lock(p).await;
+        assert_eq!(fetch(p, true).await.unwrap_err().to_string(), "ocupado");
+        drop(g);
+        fetch(p, true).await.unwrap();
+        assert!(activity(Some(p)).iter().any(|a| a.auto && a.command.starts_with("git fetch")));
+        for x in [&d, &remote, &other] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn push_options() {
+        let (d, remote) = repo_with_remote("pushopt");
+        let p = d.to_str().unwrap();
+        // A otra rama del remoto, con upstream.
+        std::fs::write(d.join("a.txt"), "uno\n").unwrap();
+        sh(&d, &["commit", "-qam", "uno"]);
+        let o = PushOpts { branch: Some("feat/x".into()), set_upstream: true, ..Default::default() };
+        push_with(p, &o).await.unwrap();
+        assert_eq!(summary(p).await.upstream.as_deref(), Some("origin/feat/x"));
+        // Reescribir historia (flujo típico: rama nueva publicada, amend, push forzado).
+        // --force-if-includes compara fechas del reflog con resolución de segundos.
+        sh(&d, &["switch", "-q", "-c", "feat/y"]);
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "y"]);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        push(p).await.unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        sh(&d, &["commit", "-q", "--amend", "--allow-empty", "-m", "y bis"]);
+        assert!(push(p).await.is_err());
+        push_with(p, &PushOpts { force_with_lease: true, ..Default::default() }).await.unwrap();
+        // Tags anotados con --follow-tags.
+        sh(&d, &["tag", "-a", "v1", "-m", "v1"]);
+        push_with(p, &PushOpts { tags: true, ..Default::default() }).await.unwrap();
+        let tags = StdCommand::new("git").arg("-C").arg(&remote).args(["tag"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&tags.stdout).trim(), "v1");
+        // Validaciones.
+        assert!(push_with(p, &PushOpts { remote: Some("nope".into()), ..Default::default() }).await.is_err());
+        assert!(push_with(p, &PushOpts { branch: Some("-x".into()), ..Default::default() }).await.is_err());
+        assert!(push_with(p, &PushOpts { branch: Some("a..b".into()), ..Default::default() }).await.is_err());
+        for x in [&d, &remote] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn push_respects_upstream_name_and_local_tracking() {
+        let (d, remote) = repo_with_remote("pushup");
+        let p = d.to_str().unwrap();
+        // Rama local feat2 que sigue a origin/feature-x.
+        sh(&d, &["push", "-q", "origin", "main:feature-x"]);
+        sh(&d, &["switch", "-q", "-c", "feat2", "--track", "origin/feature-x"]);
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "f"]);
+        // Remoto explícito igual al del upstream y sin rama → va a feature-x, no crea feat2.
+        push_with(p, &PushOpts { remote: Some("origin".into()), ..Default::default() }).await.unwrap();
+        let heads = StdCommand::new("git").arg("-C").arg(&remote).args(["branch", "--format=%(refname:short)"]).output().unwrap();
+        let heads = String::from_utf8_lossy(&heads.stdout);
+        assert!(!heads.lines().any(|l| l == "feat2"), "{heads}");
+        assert_eq!(summary(p).await.ahead, 0);
+        // Rama que sigue a una rama local: no se publica sola en origin.
+        sh(&d, &["switch", "-q", "-c", "loc", "--track", "main"]);
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "l"]);
+        assert!(push(p).await.unwrap_err().to_string().contains("rama local"));
+        let cfg = StdCommand::new("git").arg("-C").arg(&d).args(["config", "branch.loc.remote"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&cfg.stdout).trim(), ".");
+        // Remotos con token: la URL llega a la UI sin credenciales.
+        remote::remote_add(p, "tok", "https://user:ghp_SECRET@github.com/a/b.git").await.unwrap();
+        let r = remote::remotes(p).await.unwrap();
+        assert!(r.iter().all(|x| !x.fetch_url.contains("SECRET") && !x.push_url.contains("SECRET")));
+        for x in [&d, &remote] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn autostash_never_pops_a_foreign_stash() {
+        let d = repo("foreign");
+        sh(&d, &["branch", "otra"]);
+        // Stash previo del usuario.
+        std::fs::write(d.join("a.txt"), "del usuario\n").unwrap();
+        sh(&d, &["stash", "-q"]);
+        let p = d.to_str().unwrap();
+        // Nada que guardar pero autostash pedido: el stash del usuario sigue intacto.
+        let st_before = summary(p).await.stash_count;
+        // Submódulo con solo contenido sin seguimiento: status lo lista, pero `stash push` no
+        // guarda nada. El stash del usuario no debe salir de la pila.
+        let sub = std::env::temp_dir().join(format!("kerbero-test-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sub);
+        let subrepo = repo(&format!("subsrc-{}", std::process::id()));
+        StdCommand::new("git").args(["clone", "-q"]).arg(&subrepo).arg(&sub).output().unwrap();
+        let _ = std::fs::remove_dir_all(&sub);
+        sh(&d, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", subrepo.to_str().unwrap(), "sub"]);
+        sh(&d, &["commit", "-qm", "sub"]);
+        sh(&d, &["branch", "-f", "otra"]);
+        std::fs::write(d.join("sub/suelto.txt"), "x\n").unwrap();
+        assert!(!status(p).await.unwrap().files.is_empty());
+        switch(p, "otra", true).await.unwrap();
+        assert_eq!(summary(p).await.stash_count, st_before);
+        let top = StdCommand::new("git").arg("-C").arg(&d).args(["stash", "list"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&top.stdout).contains("WIP"), "el stash del usuario debe seguir");
+        let _ = std::fs::remove_dir_all(&subrepo);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn switch_with_autostash() {
+        let d = repo("switch");
+        sh(&d, &["branch", "otra"]);
+        std::fs::write(d.join("nuevo.txt"), "wip\n").unwrap();
+        std::fs::write(d.join("a.txt"), "wip\n").unwrap();
+        let p = d.to_str().unwrap();
+        switch(p, "otra", true).await.unwrap();
+        let st = status(p).await.unwrap();
+        assert_eq!(st.branch.as_deref(), Some("otra"));
+        assert_eq!(st.files.len(), 2);
+        assert_eq!(summary(p).await.stash_count, 0);
+        // Conflicto al reaplicar: el stash se conserva.
+        sh(&d, &["stash", "-q", "-u"]);
+        sh(&d, &["switch", "-q", "main"]);
+        std::fs::write(d.join("a.txt"), "main cambia\n").unwrap();
+        sh(&d, &["commit", "-qam", "main cambia"]);
+        sh(&d, &["switch", "-q", "otra"]);
+        sh(&d, &["stash", "pop", "-q"]);
+        let err = switch(p, "main", true).await.unwrap_err().to_string();
+        assert!(err.contains("stash"), "{err}");
+        assert_eq!(summary(p).await.stash_count, 1);
+        assert!(switch(p, "-x", false).await.is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn remotes_web_identity_publish() {
+        let d = repo("remotes");
+        let p = d.to_str().unwrap();
+        remote::remote_add(p, "origin", "git@github.com:yo/proyecto.git").await.unwrap();
+        assert!(remote::remote_add(p, "x", "ext::sh -c id").await.is_err());
+        assert!(remote::remote_add(p, "-x", "git@github.com:a/b.git").await.is_err());
+        remote::remote_add(p, "gl", "ssh://git@git.example.org:2222/g/p.git").await.unwrap();
+        remote::remote_rename(p, "gl", "lab").await.unwrap();
+        let list = remote::remotes(p).await.unwrap();
+        assert_eq!(list.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["lab", "origin"]);
+        assert_eq!(remote::web_url(p, "repo", None).await.unwrap(), "https://github.com/yo/proyecto");
+        assert_eq!(remote::web_url(p, "branch", None).await.unwrap(), "https://github.com/yo/proyecto/tree/main");
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(remote::web_url(p, "commit", Some(sha)).await.unwrap(), format!("https://github.com/yo/proyecto/commit/{sha}"));
+        assert!(remote::web_url(p, "commit", Some("zz; rm")).await.is_err());
+        remote::remote_remove(p, "origin").await.unwrap();
+        assert_eq!(remote::web_url(p, "repo", None).await.unwrap(), "https://git.example.org/g/p");
+        assert_eq!(remote::web_url(p, "compare", Some("main")).await.unwrap(), "https://git.example.org/g/p/-/compare/main...main");
+        remote::remote_remove(p, "lab").await.unwrap();
+
+        remote::set_identity(p, "Ana Test", "ana@example.com").await.unwrap();
+        let id = remote::identity(p).await.unwrap();
+        assert_eq!((id.name.as_deref(), id.email.as_deref(), id.scope.as_deref()), (Some("Ana Test"), Some("ana@example.com"), Some("local")));
+        assert!(remote::set_identity(p, "x", "sin-arroba").await.is_err());
+
+        // gh simulado: registra los argumentos y crea el remoto como lo haría el real.
+        let bin = std::env::temp_dir().join(format!("kerbero-test-bin-{}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        let bare = std::env::temp_dir().join(format!("kerbero-test-pub-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        StdCommand::new("git").args(["init", "-q", "--bare"]).arg(&bare).output().unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            format!("#!/bin/sh\necho \"$@\" > \"{0}/args\"\ngit remote add origin {1} && git push -q -u origin HEAD\n", bin.display(), bare.display()),
+        )
+        .unwrap();
+        StdCommand::new("chmod").arg("+x").arg(&gh).output().unwrap();
+        let path_env = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        // Solo esta prueba usa gh; el PATH del proceso se restaura al terminar.
+        let old = std::env::var("PATH").unwrap();
+        unsafe { std::env::set_var("PATH", &path_env) };
+        assert!(remote::publish(p, "gh", "../x", true).await.is_err());
+        let res = remote::publish(p, "gh", "mi-repo", true).await;
+        unsafe { std::env::set_var("PATH", old) };
+        res.unwrap();
+        let args = std::fs::read_to_string(bin.join("args")).unwrap();
+        assert_eq!(args.trim(), "repo create mi-repo --private --source . --remote origin --push");
+        assert!(summary(p).await.upstream.is_some());
+        assert!(remote::publish(p, "gh", "otro", true).await.unwrap_err().to_string().contains("origin"));
+        for x in [&d, &bin, &bare] {
+            let _ = std::fs::remove_dir_all(x);
+        }
     }
 
     #[tokio::test]

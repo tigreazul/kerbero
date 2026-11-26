@@ -170,3 +170,43 @@ export interface KerberoApi {
   confirm(opts: ConfirmOptions): Promise<boolean>
   setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>
 }
+
+export interface GitRemote {
+  name: string
+  fetchUrl: string
+  pushUrl: string
+}
+
+export interface HostingCli {
+  id: 'gh' | 'glab'
+  installed: boolean
+  authed: boolean
+  detail: string | null
+}
+
+export interface GitIdentity {
+  name: string | null
+  email: string | null
+  /** local | global | system | command … (de dónde sale el email). */
+  scope: string | null
+}
+
+export type PullMode = 'ff-only' | 'merge' | 'rebase'
+
+export interface GitPrefs {
+  autoFetch: boolean
+  autoFetchMinutes: number
+  autoFetchScope: 'all' | 'pinned'
+  pullMode: PullMode
+  autostash: boolean
+  notify: boolean
+  identities: Record<string, { name: string; email: string }>
+}
+
+export interface BulkItem {
+  bulkId: string
+  projectId: number
+  status: 'running' | 'ok' | 'error' | 'skipped'
+  message: string
+  project: Project | null
+}

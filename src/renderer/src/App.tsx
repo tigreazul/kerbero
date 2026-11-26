@@ -12,6 +12,8 @@ import { rpc } from './lib/api'
 import { useCatalog, usePatchProject, useRoots } from './lib/queries'
 import { useStore } from './lib/store'
 import { handleAgentEvent } from './lib/agent'
+import type { BulkItem, GitPrefs } from '@shared/types'
+import { notify } from './lib/git'
 import { handleGitEvent, loadActivity, resetActivity } from './lib/gitActivity'
 import { handleTerminalEvent } from './lib/terminals'
 import { applyTheme, onSystemThemeChange } from './lib/theme'
@@ -48,6 +50,32 @@ export default function App() {
     () =>
       window.kerbero.onEvent((ev) => {
         if (ev.method.startsWith('agent.')) return handleAgentEvent(ev)
+        // Lo que cambió por fuera de la pestaña (auto-fetch, lote) también refresca su vista Git.
+        const touched = (p: Project): void => {
+          patch(p)
+          void qc.invalidateQueries({ queryKey: ['git', p.id] })
+        }
+        if (ev.method === 'projects.changed') return (ev.params.projects as Project[]).forEach(touched)
+        if (ev.method === 'git.bulkItem') {
+          const b = ev.params as BulkItem
+          if (b.project && (b.status === 'ok' || b.status === 'error')) touched(b.project)
+        }
+        if (ev.method === 'git.autoFetch') {
+          const behind = ev.params.newlyBehind as { name: string; behind: number }[]
+          if (behind.length) {
+            void rpc<GitPrefs>('git.prefs')
+              .then((pr) => {
+                if (!pr.notify) return
+                const names = behind.map((b) => `${b.name} (↓${b.behind})`).join(', ')
+                notify(
+                  behind.length === 1 ? '1 proyecto tiene commits nuevos' : `${behind.length} proyectos tienen commits nuevos`,
+                  names
+                )
+              })
+              .catch(() => {})
+          }
+          return
+        }
         if (ev.method.startsWith('git.')) return handleGitEvent(ev)
         if (ev.method === 'engine.exit') return resetActivity()
         if (ev.method === 'engine.ready') return void loadActivity().catch(() => {})

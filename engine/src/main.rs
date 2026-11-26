@@ -4,6 +4,7 @@ mod agent;
 mod ai;
 mod db;
 mod git;
+mod gitbg;
 mod pty;
 mod resources;
 mod scanner;
@@ -90,6 +91,7 @@ async fn main() -> Result<()> {
     let ctx = Arc::new(Ctx { pool, out: tx, ptys: pty::PtyManager::default(), agents: agent::AgentManager::default(), data_dir });
     agent::recover(&ctx).await?;
     ctx.emit("engine.ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
+    gitbg::spawn_auto_fetch(ctx.clone());
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Some(line) = lines.next_line().await? {
@@ -257,23 +259,92 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
         }
-        "git.push" | "git.pull" | "git.init" => {
+        "git.push" | "git.pull" | "git.init" | "git.fetch" => {
             let (id, path) = project_path(ctx, &p).await?;
+            let flag = |k: &str| p.get(k).and_then(Value::as_bool);
             let out = match method {
-                "git.push" => git::push(&path).await,
-                "git.pull" => git::pull(&path).await,
+                "git.push" => {
+                    let o = git::PushOpts {
+                        remote: p.get("remote").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+                        branch: p.get("branch").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+                        set_upstream: flag("setUpstream").unwrap_or(false),
+                        force_with_lease: flag("forceWithLease").unwrap_or(false),
+                        tags: flag("tags").unwrap_or(false),
+                    };
+                    git::push_with(&path, &o).await
+                }
+                "git.pull" => {
+                    let prefs = gitbg::prefs(ctx).await;
+                    let mode = p.get("mode").and_then(Value::as_str).unwrap_or(&prefs.pull_mode).to_string();
+                    git::pull(&path, &mode, flag("autostash").unwrap_or(prefs.autostash)).await
+                }
+                "git.fetch" => git::fetch(&path, false).await,
                 _ => git::init(&path).await,
             };
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
         }
+        "git.bulk" => {
+            let ids: Vec<i64> = p
+                .get("projectIds")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_i64).collect())
+                .unwrap_or_default();
+            gitbg::bulk(ctx, &p_str(&p, "op")?, &ids, &p_str(&p, "bulkId")?).await
+        }
+        "git.remotes" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::remote::remotes(&path).await?)?)
+        }
+        "git.remoteAdd" | "git.remoteRemove" | "git.remoteRename" | "git.remoteSetUrl" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let name = p_str(&p, "name")?;
+            let out = match method {
+                "git.remoteAdd" => git::remote::remote_add(&path, &name, p_str(&p, "url")?.trim()).await,
+                "git.remoteRemove" => git::remote::remote_remove(&path, &name).await,
+                "git.remoteRename" => git::remote::remote_rename(&path, &name, p_str(&p, "newName")?.trim()).await,
+                _ => git::remote::remote_set_url(&path, &name, p_str(&p, "url")?.trim()).await,
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.remoteTest" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::remote::remote_test(&path, &p_str(&p, "name")?).await?))
+        }
+        "git.webUrl" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let target = p.get("target").and_then(Value::as_str);
+            Ok(json!(git::remote::web_url(&path, &p_str(&p, "kind")?, target).await?))
+        }
+        "git.hosting" => Ok(serde_json::to_value(git::remote::hosting_status().await)?),
+        "git.publish" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let private = p.get("private").and_then(Value::as_bool).unwrap_or(true);
+            let out = git::remote::publish(&path, &p_str(&p, "provider")?, p_str(&p, "name")?.trim(), private).await;
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.identity" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::remote::identity(&path).await?)?)
+        }
+        "git.setIdentity" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            git::remote::set_identity(&path, &p_str(&p, "name")?, &p_str(&p, "email")?).await?;
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": "", "project": project }))
+        }
+        "git.prefs" => Ok(serde_json::to_value(gitbg::prefs(ctx).await)?),
+        "git.setPrefs" => Ok(serde_json::to_value(gitbg::set_prefs(ctx, &p).await?)?),
         "git.branches" => {
             let (_, path) = project_path(ctx, &p).await?;
             Ok(json!(git::branches(&path).await?))
         }
         "git.switch" => {
             let (id, path) = project_path(ctx, &p).await?;
-            let out = git::switch(&path, &p_str(&p, "branch")?).await;
+            let autostash = p.get("autostash").and_then(Value::as_bool).unwrap_or(false);
+            let out = git::switch(&path, &p_str(&p, "branch")?, autostash).await;
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
         }

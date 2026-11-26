@@ -12,8 +12,15 @@ const VIEWS: { id: View; label: string; test: (p: Project) => boolean }[] = [
   { id: 'activo', label: 'Activos', test: (p) => p.status === 'activo' },
   { id: 'pausado', label: 'Pausados', test: (p) => p.status === 'pausado' },
   { id: 'archivado', label: 'Archivados', test: (p) => p.status === 'archivado' },
-  { id: 'dirty', label: 'Sin commitear', test: (p) => p.dirtyCount > 0 }
+  { id: 'dirty', label: 'Sin commitear', test: (p) => p.dirtyCount > 0 },
+  { id: 'enviar', label: 'Por enviar', test: (p) => p.ahead > 0 },
+  { id: 'traer', label: 'Atrasados', test: (p) => p.behind > 0 },
+  { id: 'operacion', label: 'Con conflicto u operación', test: (p) => p.opState != null },
+  { id: 'sinremoto', label: 'Sin upstream', test: (p) => p.hasGit && !p.upstream }
 ]
+
+/** Necesita atención en git: algo que commitear, enviar, traer o terminar. */
+export const needsGit = (p: Project): boolean => p.dirtyCount > 0 || p.ahead > 0 || p.behind > 0 || p.opState != null
 
 const SORTS: { id: Sort; label: string }[] = [
   { id: 'reciente', label: 'Modificado reciente' },
@@ -64,6 +71,21 @@ function Row({ p, color, indent, sessions = [] }: { p: Project; color?: string; 
         <span className="flex-none text-[11px] text-muted">no disponible</span>
       ) : (
         p.status !== 'activo' && <span className="flex-none text-[11px] text-muted">{p.status}</span>
+      )}
+      {p.opState && (
+        <span className="flex-none rounded bg-danger-bg px-1 font-mono text-[10.5px] font-medium text-danger" title={`${p.opState} en curso`}>
+          {p.opState}
+        </span>
+      )}
+      {(p.ahead > 0 || p.behind > 0) && (
+        <span
+          className="flex-none font-mono text-[11px] text-muted"
+          title={`${p.ahead} por enviar, ${p.behind} por traer${p.upstream ? ` (${p.upstream})` : ''}`}
+        >
+          {p.ahead > 0 && `↑${p.ahead}`}
+          {p.ahead > 0 && p.behind > 0 && ' '}
+          {p.behind > 0 && <span className="text-link">↓{p.behind}</span>}
+        </span>
       )}
       {p.dirtyCount > 0 && (
         <span role="img" aria-label="sin commitear" className="size-[7px] flex-none rounded-full bg-warn" />
@@ -124,7 +146,7 @@ export default function Sidebar({ slot }: { slot: 'rail' | 'list' }) {
 
   const filtering = !!query || view !== 'todos'
   const pinned = visible.filter((p) => p.pinned)
-  const anyDirty = projects.some((p) => p.dirtyCount > 0)
+  const anyDirty = projects.some(needsGit)
   const color = (g: string): string => groups.find((x) => x.name === g)?.color ?? '#636b78'
 
   if (slot === 'rail') {
@@ -137,7 +159,7 @@ export default function Sidebar({ slot }: { slot: 'rail' | 'list' }) {
         >
           <Folder size={18} strokeWidth={1.8} />
         </RailButton>
-        <RailButton label="Cambios sin commitear" active={rail === 'cambios'} onClick={() => set({ rail: 'cambios' })}>
+        <RailButton label="Estado git de los proyectos" active={rail === 'cambios'} onClick={() => set({ rail: 'cambios' })}>
           <GitBranch size={18} strokeWidth={1.8} />
           {anyDirty && (
             <span aria-hidden className="absolute top-1.5 right-1.5 size-[7px] rounded-full border-[1.5px] border-panel bg-warn" />
