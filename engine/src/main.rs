@@ -559,6 +559,27 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
         }
+        "git.graph" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let q: git::graph::GraphQuery = serde_json::from_value(p.clone())?;
+            Ok(serde_json::to_value(git::graph::graph(&path, &q).await?)?)
+        }
+        "git.published" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::graph::published(&path, &p_strs(&p, "revs")).await?))
+        }
+        "git.cherryPick" | "git.squash" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let revs = p_strs(&p, "revs");
+            let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let out = if method == "git.cherryPick" {
+                git::graph::cherry_pick(&path, &revs, flag("recordOrigin"), flag("noCommit")).await
+            } else {
+                git::graph::squash(&path, &revs, &p_str(&p, "message")?, flag("allowPublished")).await
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
         "git.refs" => {
             let (_, path) = project_path(ctx, &p).await?;
             Ok(serde_json::to_value(git::refs::refs(&path).await?)?)

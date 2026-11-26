@@ -417,3 +417,43 @@ export interface Worktree {
   current: boolean
   dirty: number | null
 }
+
+// ── Grafo (Fase 5) ─────────────────────────────────────────────────────
+
+/** Tramo de línea en una fila del grafo, entre columnas. */
+export interface GraphSegment {
+  from: number
+  to: number
+  /** Índice de color (usar módulo de una paleta). */
+  color: number
+  /** 'top': borde superior → centro de la fila; 'bottom': centro → borde inferior; 'through': de arriba abajo. */
+  kind: 'top' | 'bottom' | 'through'
+}
+
+/** Fila del grafo: un commit (campos de LogEntry) o la fila WIP de cambios sin commitear. */
+export interface GraphRow extends Partial<LogEntry> {
+  wip: boolean
+  col: number
+  color: number
+  segments: GraphSegment[]
+  ahead: boolean
+  behind: boolean
+  head: boolean
+  stashes: string[]
+}
+
+export interface GraphPage {
+  rows: GraphRow[]
+  width: number
+  more: boolean
+}
+
+export interface GraphQuery {
+  skip?: number
+  limit?: number
+  only?: string[]
+  hide?: string[]
+  firstParent?: boolean
+  author?: string
+  wip?: boolean
+}

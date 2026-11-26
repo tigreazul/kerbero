@@ -12,6 +12,7 @@ import DiffViewer from './DiffViewer'
 import { DiffPane, type Picked, StagingLists } from './GitChanges'
 import GitBranches from './GitBranches'
 import GitCompare from './GitCompare'
+import GitGraph from './GitGraph'
 import GitFileView from './GitFileView'
 import GitHistory from './GitHistory'
 import GitStash from './GitStash'
@@ -112,8 +113,10 @@ export default function GitTab({ project: p }: { project: Project }) {
   const [focus, setFocus] = useState<{ hash: string; n: number } | null>(null)
   // Historial queda montado (oculto) al ir a un archivo o a Comparar: conserva filtros y selección.
   const [historyMounted, setHistoryMounted] = useState(view === 'historial')
+  const [graphMounted, setGraphMounted] = useState(view === 'grafo')
   useEffect(() => {
     if (view === 'historial') setHistoryMounted(true)
+    if (view === 'grafo') setGraphMounted(true)
   }, [view])
   // 'archivo' se persiste, pero el archivo elegido no: sin él se vuelve a Historial.
   useEffect(() => {
@@ -266,6 +269,7 @@ export default function GitTab({ project: p }: { project: Project }) {
   const views: { value: GitView; label: string }[] = [
     { value: 'cambios', label: files.length ? `Cambios · ${files.length}` : 'Cambios' },
     { value: 'historial', label: 'Historial' },
+    { value: 'grafo', label: 'Grafo' },
     { value: 'ramas', label: 'Ramas' },
     { value: 'stash', label: p.stashCount ? `Stash · ${p.stashCount}` : 'Stash' },
     { value: 'worktrees', label: 'Worktrees' },
@@ -368,7 +372,7 @@ export default function GitTab({ project: p }: { project: Project }) {
             <ChangesDiff p={p} picked={picked} files={files} run={runGit} busy={busy} />
           </div>
         </div>
-      ) : view === 'historial' ? null : view === 'ramas' ? (
+      ) : view === 'historial' || view === 'grafo' ? null : view === 'ramas' ? (
         <div className="flex min-h-0 flex-1 flex-col border-t border-line">
           <GitBranches
             p={p}
@@ -414,6 +418,25 @@ export default function GitTab({ project: p }: { project: Project }) {
           {view === 'archivo' && <div className="pt-4 text-[13px] text-muted">Elige un archivo desde Cambios o Historial.</div>}
           {view === 'remotos' && <GitRemotes p={p} busy={busy} run={runGit} />}
           {view === 'actividad' && <ActivityPanel repo={p.path} projectId={p.id} open />}
+        </div>
+      )}
+      {/* Grafo queda montado (oculto) al ver el detalle de un commit: conserva filtros, scroll y selección. */}
+      {graphMounted && (
+        <div className={`min-h-0 flex-1 flex-col border-t border-line ${view === 'grafo' ? 'flex' : 'hidden'}`}>
+          <GitGraph
+            p={p}
+            run={runGit}
+            busy={busy}
+            dirty={files.length}
+            onShowCommit={(h) => {
+              setFocus({ hash: h, n: (focus?.n ?? 0) + 1 })
+              set({ gitView: 'historial' })
+            }}
+            onCompare={(a, b) => {
+              setCmp({ a, b, n: cmp.n + 1 })
+              set({ gitView: 'comparar' })
+            }}
+          />
         </div>
       )}
       {historyMounted && (

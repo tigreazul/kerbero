@@ -1,5 +1,6 @@
 //! Operaciones Git mediante la CLI del sistema.
 
+pub mod graph;
 pub mod history;
 pub mod refs;
 pub mod remote;
@@ -1596,9 +1597,133 @@ mod tests {
         assert!(worktree_remove(p, &dir, false).await.is_err(), "tiene listo.txt sin seguimiento");
         worktree_remove(p, &dir, true).await.unwrap();
         assert_eq!(worktrees(p).await.unwrap().len(), 1);
+        assert!(!Path::new(&dir).parent().unwrap().exists(), "la carpeta .worktrees vacía se borra");
         assert!(worktree_remove(p, p, true).await.is_err(), "el principal no se quita");
         assert!(worktree_add(p, &WorktreeAdd { branch: "nope".into(), ..Default::default() }).await.is_err());
         let _ = std::fs::remove_dir_all(Path::new(&dir).parent().unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn graph_pages_filters_and_markers() {
+        use graph::*;
+        let (d, remote) = repo_with_remote("graph");
+        let p = d.to_str().unwrap();
+        sh(&d, &["switch", "-q", "-c", "feat"]);
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "f1"]);
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "f2"]);
+        sh(&d, &["switch", "-q", "main"]);
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "m1"]);
+        sh(&d, &["merge", "-q", "--no-ff", "-m", "merge feat", "feat"]);
+        // Un commit por enviar y un stash.
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "local"]);
+        std::fs::write(d.join("a.txt"), "wip\n").unwrap();
+        sh(&d, &["stash", "-q"]);
+        std::fs::write(d.join("a.txt"), "wip2\n").unwrap();
+
+        let g = graph(p, &GraphQuery { limit: 100, wip: true, ..Default::default() }).await.unwrap();
+        assert!(g.rows[0].wip, "fila de cambios sin commitear arriba");
+        let subj = |r: &GraphRow| r.commit.as_ref().map(|c| c.subject.clone()).unwrap_or_default();
+        assert_eq!(subj(&g.rows[1]), "local");
+        assert!(g.rows[1].ahead && g.rows[1].head);
+        assert_eq!(g.rows[1].stashes, ["stash@{0}"]);
+        assert!(g.width >= 2, "la rama feat abre una segunda columna");
+        let f1 = g.rows.iter().find(|r| subj(r) == "f1").unwrap();
+        let m1 = g.rows.iter().find(|r| subj(r) == "m1").unwrap();
+        assert_ne!(f1.col, m1.col);
+        // Paginación estable: la segunda página conserva columnas.
+        let p1 = graph(p, &GraphQuery { limit: 3, ..Default::default() }).await.unwrap();
+        let p2 = graph(p, &GraphQuery { skip: 3, limit: 3, ..Default::default() }).await.unwrap();
+        assert!(p1.more);
+        let full = graph(p, &GraphQuery { limit: 100, ..Default::default() }).await.unwrap();
+        assert_eq!(subj(&p2.rows[0]), subj(&full.rows[3]));
+        assert_eq!(p2.rows[0].col, full.rows[3].col);
+        // Filtros: solo primer padre oculta f1/f2.
+        let fp = graph(p, &GraphQuery { limit: 100, first_parent: true, only: vec!["main".into()], ..Default::default() }).await.unwrap();
+        // Solo primer padre: ningún carril queda colgando (ancho 1).
+        assert_eq!(fp.width, 1);
+        // Por autor: sin carriles infinitos.
+        let by = graph(p, &GraphQuery { limit: 100, author: Some("t".into()), ..Default::default() }).await.unwrap();
+        assert!(by.width <= 2, "ancho {}", by.width);
+        // Ocultar la rama actual la oculta de verdad.
+        let hid = graph(p, &GraphQuery { limit: 100, hide: vec!["main".into()], ..Default::default() }).await.unwrap();
+        assert!(!hid.rows.iter().any(|r| subj(r) == "local"));
+        assert!(!fp.rows.iter().any(|r| subj(r) == "f1"));
+        let only = graph(p, &GraphQuery { limit: 100, only: vec!["feat".into()], ..Default::default() }).await.unwrap();
+        assert_eq!(subj(&only.rows[0]), "f2");
+        assert!(graph(p, &GraphQuery { limit: 5, only: vec!["--all".into()], ..Default::default() }).await.is_err());
+        for x in [&d, &remote] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn cherry_pick_and_squash() {
+        use graph::*;
+        let d = repo("pick");
+        let p = d.to_str().unwrap();
+        sh(&d, &["switch", "-q", "-c", "otra"]);
+        std::fs::write(d.join("x.txt"), "x\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "x"]);
+        std::fs::write(d.join("y.txt"), "y\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "y"]);
+        let shas: Vec<String> = String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-list", "-n", "2", "HEAD"]).output().unwrap().stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        sh(&d, &["switch", "-q", "main"]);
+        // Selección en orden inverso: se aplica del más viejo al más nuevo.
+        cherry_pick(p, &shas, true, false).await.unwrap();
+        assert!(d.join("x.txt").exists() && d.join("y.txt").exists());
+        assert!(work::last_message(p).await.unwrap().contains("cherry picked from commit"));
+        // Ya en la rama: se rechaza en lugar de dejar un cherry-pick vacío a medias.
+        assert!(cherry_pick(p, &["HEAD".into()], true, false).await.unwrap_err().to_string().contains("ya están"));
+        // Padre e hijo con la misma fecha: igual se aplica primero el padre.
+        sh(&d, &["switch", "-q", "-c", "mismo-seg"]);
+        for (f, m) in [("p.txt", "padre"), ("h.txt", "hijo")] {
+            std::fs::write(d.join(f), "1\n").unwrap();
+            sh(&d, &["add", "."]);
+            let out = StdCommand::new("git")
+                .arg("-C")
+                .arg(&d)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", m])
+                .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00")
+                .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        }
+        let two: Vec<String> = String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-list", "-n", "2", "HEAD"]).output().unwrap().stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        sh(&d, &["switch", "-q", "main"]);
+        cherry_pick(p, &[two[0].clone(), two[1].clone()], false, false).await.unwrap();
+        assert!(status(p).await.unwrap().op_state.is_none());
+        sh(&d, &["reset", "-q", "--hard", "HEAD~2"]);
+        // Squash de los dos últimos (y, x) en uno.
+        let top: Vec<String> = String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-list", "-n", "2", "HEAD"]).output().unwrap().stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let backup = squash(p, &top, "feat: x e y", false).await.unwrap();
+        assert!(backup.starts_with("refs/kerbero/backup/"));
+        let log = StdCommand::new("git").arg("-C").arg(&d).args(["log", "--format=%s"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).lines().collect::<Vec<_>>(), ["feat: x e y", "base"]);
+        assert!(d.join("x.txt").exists() && d.join("y.txt").exists());
+        // No seguidos / sin HEAD / con el primer commit: rechazados.
+        let all: Vec<String> = String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-list", "HEAD"]).output().unwrap().stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(squash(p, &all, "x", false).await.is_err(), "incluye el primer commit");
+        assert!(squash(p, &[all[1].clone()], "x", false).await.is_err(), "uno solo");
         let _ = std::fs::remove_dir_all(&d);
     }
 

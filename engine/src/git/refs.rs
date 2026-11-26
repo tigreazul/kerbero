@@ -710,7 +710,16 @@ pub async fn worktree_remove(path: &str, wt: &str, force: bool) -> Result<String
         args.push("--force");
     }
     args.extend(["--", wt]);
-    write(path, &args).await
+    let out = write(path, &args).await?;
+    // Si era el último de `<repo>.worktrees/`, se borra esa carpeta vacía (si no, el escáner
+    // la mostraría como un proyecto más).
+    if let Some(parent) = Path::new(wt).parent() {
+        let named = parent.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".worktrees"));
+        if named && std::fs::read_dir(parent).map(|mut d| d.next().is_none()).unwrap_or(false) {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+    Ok(out)
 }
 
 pub async fn worktree_lock(path: &str, wt: &str, lock_it: bool, reason: Option<&str>) -> Result<String> {

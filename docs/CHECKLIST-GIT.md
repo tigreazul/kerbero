@@ -2,7 +2,7 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **83 / 128**
+Progreso: **91 / 128**
 
 | Fase | Hechos |
 |---|---|
@@ -11,7 +11,7 @@ Progreso: **83 / 128**
 | 2 GitTab, staging y commit | 17 / 17 ✅ |
 | 3 Historial y diff | 22 / 22 ✅ |
 | 4 Ramas, stash, worktrees | 16 / 16 ✅ |
-| 5 Grafo | 0 / 8 |
+| 5 Grafo | 8 / 8 ✅ |
 | 6 Merge, rebase, conflictos | 0 / 12 |
 | 7 IA y agente | 0 / 6 |
 | 8 Hosting gh/glab | 0 / 5 |
@@ -119,14 +119,14 @@ Progreso: **83 / 128**
 
 ## Fase 5 — Grafo de commits
 
-- [ ] 5.1 Cálculo de carriles en Rust (`git.graph`)
-- [ ] 5.2 Render del grafo (SVG, etiquetas de ref, nodo WIP) virtualizado
-- [ ] 5.3 Menú contextual por commit
-- [ ] 5.4 Filtros (ocultar / solo refs, first-parent, autor)
-- [ ] 5.5 Resaltar commits por enviar / por traer
-- [ ] 5.6 Stashes en el grafo
-- [ ] 5.7 Cherry-pick (uno y varios)
-- [ ] 5.8 Squash rápido de commits contiguos
+- [x] 5.1 Cálculo de carriles en Rust (`git.graph`)
+- [x] 5.2 Render del grafo (SVG, etiquetas de ref, nodo WIP) virtualizado
+- [x] 5.3 Menú contextual por commit
+- [x] 5.4 Filtros (ocultar / solo refs, first-parent, autor)
+- [x] 5.5 Resaltar commits por enviar / por traer
+- [x] 5.6 Stashes en el grafo
+- [x] 5.7 Cherry-pick (uno y varios)
+- [x] 5.8 Squash rápido de commits contiguos
 
 ## Fase 6 — Merge, rebase y conflictos
 

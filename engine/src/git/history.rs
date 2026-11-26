@@ -10,7 +10,7 @@ use std::path::Path;
 // ── Validación ─────────────────────────────────────────────────────────
 
 /// Revisión que viene de la UI: sha, rama, tag, HEAD~n, stash@{n}… nunca una opción ni un rango raro.
-fn check_rev(rev: &str) -> Result<()> {
+pub(crate) fn check_rev(rev: &str) -> Result<()> {
     // Nombres de ref admiten Unicode, '+', '#', ','…; se rechaza lo que git no permite en
     // una ref o lo que cambiaría el significado (opciones, rangos, comodines, rutas `rev:path`).
     let ok = !rev.is_empty()
@@ -82,9 +82,9 @@ pub struct LogQuery {
 /// Sin %G?: verificar la firma de cada commit de una página (cientos) es lento con gpg/ssh;
 /// la firma se verifica solo en el detalle (`show`). Registros separados por NUL (`-z`), que
 /// no puede aparecer en un mensaje; el asunto va último para tolerar \x1f dentro.
-const LOG_FMT: &str = "--format=%H%x1f%h%x1f%P%x1f%D%x1f%aN%x1f%aE%x1f%ct%x1f%x1f%s";
+pub(crate) const LOG_FMT: &str = "--format=%H%x1f%h%x1f%P%x1f%D%x1f%aN%x1f%aE%x1f%ct%x1f%x1f%s";
 
-fn parse_log(out: &str) -> Vec<LogEntry> {
+pub(crate) fn parse_log(out: &str) -> Vec<LogEntry> {
     out.split('\0')
         .filter_map(|rec| {
             let f: Vec<&str> = rec.trim_start_matches('\n').splitn(9, '\x1f').collect();
