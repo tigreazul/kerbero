@@ -1,0 +1,178 @@
+# Checklist: sección Git de Kerbero
+
+Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
+
+Progreso: **14 / 128**
+
+| Fase | Hechos |
+|---|---|
+| 0 Fundamentos | 14 / 14 ✅ |
+| 1 Multiproyecto y remoto | 0 / 14 |
+| 2 GitTab, staging y commit | 0 / 17 |
+| 3 Historial y diff | 0 / 22 |
+| 4 Ramas, stash, worktrees | 0 / 16 |
+| 5 Grafo | 0 / 8 |
+| 6 Merge, rebase, conflictos | 0 / 12 |
+| 7 IA y agente | 0 / 6 |
+| 8 Hosting gh/glab | 0 / 5 |
+| 9 Productividad | 0 / 14 |
+
+---
+
+## Fase 0 — Fundamentos
+
+- [x] 0.1 Lock de escritura por repo (`Mutex` por ruta en `git/runner.rs`, tomado por commit, push, pull, switch, discard, init y operaciones en curso)
+- [x] 0.2 Detección de estado de operación (merge / rebase / cherry-pick / revert / bisect)
+- [x] 0.3 `git.status` devuelve `opState` + RPC `git.opAction` (continue / skip / abort) + banner en GitTab
+- [x] 0.4 Ayuda para `index.lock` huérfano (≥60 s y sin git vivo en el repo, con confirmación)
+- [x] 0.5 Timeouts: por inactividad en cada comando git (Write 600 s, Net 300 s, Read 60 s) y red de seguridad de 15 min en `engine.call` (salvo `git.*` y clone)
+- [x] 0.6 SSH no interactivo (`GIT_SSH_COMMAND` con BatchMode y ConnectTimeout)
+- [x] 0.7 Capturar stdout + stderr completos de cada comando git
+- [x] 0.8 Registro de actividad (ring buffer + evento `git.activity` + panel «Actividad»)
+- [x] 0.9 Progreso de operaciones (`--progress` → evento `git.progress`)
+- [x] 0.10 Cancelación de operaciones (`git.cancel`, SIGTERM al grupo y SIGKILL a los 3 s)
+- [x] 0.11 Migración 0004: `upstream`, `ahead`, `behind`, `last_fetch_at`, `op_state`, `stash_count`
+- [x] 0.12 `Summary` / `save_git_summary` ampliados con los nuevos campos
+- [x] 0.13 Puente a terminal `runInTerminal` (espera primer output en vez de 700 ms)
+- [x] 0.14 «Reintentar en terminal» cuando push/pull falla por autenticación
+
+## Fase 1 — Centro de control remoto y multiproyecto
+
+- [ ] 1.1 Fetch manual (`git.fetch` + botón en cabecera)
+- [ ] 1.2 Auto-fetch periódico configurable (intervalo, on/off, alcance)
+- [ ] 1.3 Badges ↑↓ / sin upstream / operación en curso en Sidebar
+- [ ] 1.4 Vistas Sidebar: «Por enviar», «Atrasados», «Sin remoto», «Con conflicto»
+- [ ] 1.5 Panel Cambios ampliado con pestañas y acciones por fila
+- [ ] 1.6 Acciones en lote: fetch / pull ff / push (`git.bulk`) con progreso
+- [ ] 1.7 Notificaciones nativas de macOS
+- [ ] 1.8 Modos de pull (ff-only, ff, rebase, merge) + autostash
+- [ ] 1.9 Diálogo «stash y reaplicar» al hacer pull o cambiar de rama
+- [ ] 1.10 Opciones de push (remoto/rama destino, set-upstream, force-with-lease, tags)
+- [ ] 1.11 Gestión de remotos (listar, agregar, quitar, renombrar, probar conexión)
+- [ ] 1.12 Publicar repo local en GitHub/GitLab (`gh` / `glab`)
+- [ ] 1.13 Abrir repo / commit / rama / compare en el hosting web
+- [ ] 1.14 Identidad git por grupo o proyecto + aviso de email incorrecto
+
+## Fase 2 — Rediseño de GitTab, staging y commit
+
+- [ ] 2.1 GitTab en subvistas (Cambios, Historial, Ramas, Stash, Worktrees, PRs)
+- [ ] 2.2 Barra de herramientas fija + layout de dos paneles redimensionable
+- [ ] 2.3 `FileChange` con XY (staged / unstaged separados)
+- [ ] 2.4 `git.stage` / `git.unstage` + listas Staged y Unstaged
+- [ ] 2.5 Commit sobre el índice (mantiene modo «simple» por selección)
+- [ ] 2.6 Amend (con precarga del último mensaje)
+- [ ] 2.7 `--no-verify`, `--signoff`, firma `-S`
+- [ ] 2.8 Co-authored-by + casilla «Co-autor: Claude»
+- [ ] 2.9 Salida de hooks visible + «Reintentar sin hooks»
+- [ ] 2.10 Contador 50/72, mensajes recientes y `commit.template`
+- [ ] 2.11 Prompt de IA para commits editable en Ajustes
+- [ ] 2.12 Ignorar desde la UI (archivo / extensión / carpeta, opción untrack)
+- [ ] 2.13 Ver ignorados y regla que los ignora (`check-ignore -v`)
+- [ ] 2.14 Plantillas `.gitignore` al crear proyecto
+- [ ] 2.15 Salvaguardas binarios / archivos grandes + aviso >50 MB sin LFS
+- [ ] 2.16 Ruta del ejecutable git configurable
+- [ ] 2.17 Atajos de teclado de la pestaña Git
+
+## Fase 3 — Historial, diff y deshacer básico
+
+- [ ] 3.1 Log con padres, refs, `%aN`, firma y paginación
+- [ ] 3.2 Lista de historial virtualizada con scroll infinito
+- [ ] 3.3 Diff estructurado: `git.show` (commit)
+- [ ] 3.4 Diff estructurado: `git.diffRange` (rango, staged, opciones)
+- [ ] 3.5 Detalle de commit (contiene en ramas/tags, copiar SHA/mensaje, guardar archivo, firma)
+- [ ] 3.6 Revertir commit (incluye merges con `-m 1`)
+- [ ] 3.7 Reset soft / mixed / hard con ref de respaldo
+- [ ] 3.8 Navegar árbol de archivos en un commit
+- [ ] 3.9 Restaurar archivo desde un commit
+- [ ] 3.10 Visor de diff: unificado / split
+- [ ] 3.11 Visor de diff: word-diff, sintaxis, ignorar espacios, contexto
+- [ ] 3.12 Visor de diff: buscar (⌘F), invisibles, chmod, saltar entre cambios
+- [ ] 3.13 Stage / unstage por hunk
+- [ ] 3.14 Stage / unstage por línea
+- [ ] 3.15 Descartar hunk / línea
+- [ ] 3.16 Comparar dos commits / WIP vs ref / rama vs rama
+- [ ] 3.17 Búsqueda de commits (mensaje, autor, pickaxe, ruta)
+- [ ] 3.18 Historial de archivo (`--follow`)
+- [ ] 3.19 Blame
+- [ ] 3.20 Historial de bloque de líneas (`log -L`)
+- [ ] 3.21 Reflog y commits perdidos
+- [ ] 3.22 Avatares locales + .mailmap
+
+## Fase 4 — Ramas, tags, stash y worktrees
+
+- [ ] 4.1 Listado de refs (locales, remotas, tags, tracking)
+- [ ] 4.2 Crear / renombrar / borrar rama (local y remota)
+- [ ] 4.3 Checkout de rama remota como tracking + cambiar upstream
+- [ ] 4.4 Carpetas por prefijo, ramas fijadas, orden por uso, filtro
+- [ ] 4.5 Ayudas de nombre de rama
+- [ ] 4.6 Detección y borrado en lote de ramas obsoletas
+- [ ] 4.7 Fast-forward sin checkout
+- [ ] 4.8 Tags: crear, borrar, push
+- [ ] 4.9 Stash: listar, crear (mensaje, archivos, untracked), aplicar, pop
+- [ ] 4.10 Stash: ver, aplicar un archivo, renombrar, borrar
+- [ ] 4.11 Mensaje de stash con IA
+- [ ] 4.12 Snapshot de stash automático antes de que edite el agente
+- [ ] 4.13 Worktrees: listar, crear, eliminar, bloquear
+- [ ] 4.14 Relacionar worktrees con su repo padre en el catálogo
+- [ ] 4.15 Comandos de setup por worktree
+- [ ] 4.16 Limpieza de rama / worktree tras merge
+
+## Fase 5 — Grafo de commits
+
+- [ ] 5.1 Cálculo de carriles en Rust (`git.graph`)
+- [ ] 5.2 Render del grafo (SVG, etiquetas de ref, nodo WIP) virtualizado
+- [ ] 5.3 Menú contextual por commit
+- [ ] 5.4 Filtros (ocultar / solo refs, first-parent, autor)
+- [ ] 5.5 Resaltar commits por enviar / por traer
+- [ ] 5.6 Stashes en el grafo
+- [ ] 5.7 Cherry-pick (uno y varios)
+- [ ] 5.8 Squash rápido de commits contiguos
+
+## Fase 6 — Merge, rebase y conflictos
+
+- [ ] 6.1 Merge con opciones (ff, no-ff, squash, no-commit)
+- [ ] 6.2 Rebase con opciones (autostash, update-refs)
+- [ ] 6.3 Predicción de conflictos (`merge-tree`)
+- [ ] 6.4 Resolución de conflictos: tipos XY de `U`
+- [ ] 6.5 Resolución de conflictos: vista de tres paneles
+- [ ] 6.6 Resolución de conflictos con IA
+- [ ] 6.7 Herramientas externas de merge / diff + limpieza `.orig`
+- [ ] 6.8 Rebase interactivo visual
+- [ ] 6.9 Drop de commit y `rebase --onto`
+- [ ] 6.10 Bisect
+- [ ] 6.11 Deshacer última acción git
+- [ ] 6.12 Rehacer
+
+## Fase 7 — IA y agente sobre git
+
+- [ ] 7.1 Explicar commit o rama con IA
+- [ ] 7.2 Revisión de código de la rama antes del push
+- [ ] 7.3 Contexto git opcional para el agente
+- [ ] 7.4 Sesiones de agente en rama / worktree aislado
+- [ ] 7.5 Commit Composer (dividir WIP en commits)
+- [ ] 7.6 Título y cuerpo de PR generados por IA
+
+## Fase 8 — Hosting `gh` / `glab` (opcional)
+
+- [ ] 8.1 Detección de CLIs y estado de sesión
+- [ ] 8.2 PRs: listar, crear, checkout
+- [ ] 8.3 PRs: diff, revisar, fusionar
+- [ ] 8.4 Estado de CI
+- [ ] 8.5 Issues y enlaces `#123` / `JIRA-12`
+
+## Fase 9 — Productividad transversal
+
+- [ ] 9.1 Paleta de comandos (⌘K)
+- [ ] 9.2 Comandos personalizados (global / grupo / proyecto / repo)
+- [ ] 9.3 `git grep` entre proyectos
+- [ ] 9.4 Búsqueda de commits entre proyectos
+- [ ] 9.5 Rama por tarea en varios repos
+- [ ] 9.6 Estadísticas y heatmap de actividad
+- [ ] 9.7 Abrir en editores externos (y en la línea)
+- [ ] 9.8 Submódulos
+- [ ] 9.9 Git LFS
+- [ ] 9.10 Diff de imágenes
+- [ ] 9.11 Patches (crear / aplicar)
+- [ ] 9.12 Claves SSH
+- [ ] 9.13 Clone e init avanzados
+- [ ] 9.14 Zoom y atajos ⌘1..9

@@ -18,7 +18,15 @@ export interface Project {
   pinned: boolean
   notes: string
   missing: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  lastFetchAt: number | null
+  opState: GitOpState | null
+  stashCount: number
 }
+
+export type GitOpState = 'merge' | 'rebase' | 'am' | 'cherry-pick' | 'revert' | 'bisect'
 
 export interface Group {
   name: string
@@ -45,6 +53,30 @@ export interface GitStatus {
   behind: number
   hasCommits: boolean
   files: FileChange[]
+  opState: GitOpState | null
+  /** Segundos desde que existe un index.lock (posible lock huérfano). */
+  indexLockAge: number | null
+}
+
+export interface GitActivity {
+  id: number
+  repo: string
+  command: string
+  kind: 'write' | 'net'
+  auto: boolean
+  startedAt: number
+  ms: number | null
+  status: 'running' | 'ok' | 'error' | 'cancelled' | 'timeout'
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+export interface GitProgress {
+  id: number
+  repo: string
+  phase: string
+  percent: number
 }
 
 export interface Commit {

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import type { Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
+import { RunningOps } from './GitActivity'
 import { useCatalog } from '../lib/queries'
 import { useStore } from '../lib/store'
 import { Button, Segmented } from './ui'
@@ -245,6 +246,10 @@ export default function AddDialog() {
               </label>
             )}
           </>
+        )}
+
+        {mode === 'clonar' && add.isPending && parent && name.trim() && (
+          <RunningOps repo={`${parent.trim().replace(/\/+$/, '')}/${name.trim()}`} />
         )}
 
         <div className="mt-1 flex justify-end gap-2">

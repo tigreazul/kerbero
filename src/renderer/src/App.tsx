@@ -12,6 +12,7 @@ import { rpc } from './lib/api'
 import { useCatalog, usePatchProject, useRoots } from './lib/queries'
 import { useStore } from './lib/store'
 import { handleAgentEvent } from './lib/agent'
+import { handleGitEvent, loadActivity, resetActivity } from './lib/gitActivity'
 import { handleTerminalEvent } from './lib/terminals'
 import { applyTheme, onSystemThemeChange } from './lib/theme'
 
@@ -47,6 +48,10 @@ export default function App() {
     () =>
       window.kerbero.onEvent((ev) => {
         if (ev.method.startsWith('agent.')) return handleAgentEvent(ev)
+        if (ev.method.startsWith('git.')) return handleGitEvent(ev)
+        if (ev.method === 'engine.exit') return resetActivity()
+        if (ev.method === 'engine.ready') return void loadActivity().catch(() => {})
+        if (!ev.method.startsWith('pty.')) return
         const ended = handleTerminalEvent(ev)
         if (ended) {
           const s = useStore.getState()
@@ -55,6 +60,10 @@ export default function App() {
       }),
     []
   )
+
+  useEffect(() => {
+    void loadActivity().catch(() => {})
+  }, [])
 
   // Al iniciar: reescanea las carpetas raíz para reflejar el estado real del disco.
   useEffect(() => {
@@ -161,6 +170,19 @@ export default function App() {
             }`}
           >
             {t.text}
+            {t.action && (
+              <div className="mt-2 flex justify-end">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    t.action!.run()
+                    useStore.getState().dismissToast(t.id)
+                  }}
+                >
+                  {t.action.label}
+                </Button>
+              </div>
+            )}
           </div>
         ))}
       </div>

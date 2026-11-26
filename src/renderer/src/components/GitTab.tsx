@@ -3,9 +3,20 @@ import { GitBranch } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Commit, FileChange, GitStatus, Project } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
+import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
+import { runInTerminal } from '../lib/terminals'
 import { usePatchProject, useProvider } from '../lib/queries'
 import { useStore } from '../lib/store'
+import { ActivityPanel, RunningOps } from './GitActivity'
 import { Button, SectionLabel } from './ui'
+
+/** Último comando git del repo que terminó con error (para saber en qué paso falló). */
+function lastFailed(repo: string): string | null {
+  const items = Object.values(useGitActivity.getState().items)
+    .filter((a) => a.repo === repo && (a.status === 'error' || a.status === 'timeout'))
+    .sort((a, b) => b.id - a.id)
+  return items[0]?.command ?? null
+}
 
 const KIND_LABEL: Record<FileChange['kind'], string> = {
   M: 'modificado', A: 'agregado', D: 'eliminado', R: 'renombrado', '?': 'nuevo', U: 'conflicto'
@@ -92,9 +103,65 @@ export default function GitTab({ project: p }: { project: Project }) {
         setOff({})
       }
     },
-    onError: (e) => toast(errText(e), 'error'),
+    onError: (e, v) => {
+      const text = errText(e)
+      // Lo que falló fue la red (y no el commit o un hook): se reintenta lo mismo en la terminal.
+      const failed = lastFailed(p.path) ?? ''
+      const retry = failed.startsWith('git pull')
+        ? 'git pull --ff-only'
+        : failed.startsWith('git push')
+          ? status.data?.upstream
+            ? 'git push'
+            : 'git push -u origin HEAD'
+          : null
+      const network = ['git.push', 'git.pull', 'git.commit'].includes(v.method)
+      if (retry && network && isAuthError(text)) {
+        toast(`${text}\n\nGit necesita credenciales o confirmar el servidor: hazlo en la terminal.`, 'error', {
+          label: 'Reintentar en terminal',
+          run: () => void runInTerminal(p.id, retry).catch((err) => toast(errText(err), 'error'))
+        })
+      } else {
+        toast(text, 'error')
+      }
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: ['git', p.id] })
   })
+
+  const opAction = async (action: 'continue' | 'skip' | 'abort'): Promise<void> => {
+    const label = OP_LABEL[status.data?.opState ?? ''] ?? 'La operación'
+    if (action === 'skip') {
+      const ok = await window.kerbero.confirm({
+        message: '¿Omitir el commit actual?',
+        detail:
+          'El commit que se está aplicando queda fuera de la historia y se descartan sus cambios y las resoluciones de conflictos que hayas hecho en el árbol de trabajo.',
+        confirmLabel: 'Omitir commit',
+        danger: true
+      })
+      if (!ok) return
+    }
+    if (action === 'abort') {
+      const ok = await window.kerbero.confirm({
+        message: `¿Abortar ${label.toLowerCase()}?`,
+        detail: 'El repositorio vuelve al estado anterior a la operación y se pierden las resoluciones de conflictos hechas.',
+        confirmLabel: 'Abortar',
+        danger: true
+      })
+      if (!ok) return
+    }
+    const done = { continue: `${label} continuado`, skip: 'Commit omitido', abort: `${label} abortado` }[action]
+    run.mutate({ method: 'git.opAction', params: { action }, done })
+  }
+
+  const removeLock = async (): Promise<void> => {
+    const ok = await window.kerbero.confirm({
+      message: '¿Eliminar el archivo index.lock?',
+      detail:
+        'Quedó de un git que se interrumpió y bloquea cualquier operación. Elimínalo solo si no hay otro programa usando git en este repositorio (editor, terminal, otra app).',
+      confirmLabel: 'Eliminar index.lock',
+      danger: true
+    })
+    if (ok) run.mutate({ method: 'git.removeIndexLock', done: 'index.lock eliminado' })
+  }
 
   const generate = useMutation({
     mutationFn: () =>
@@ -165,6 +232,10 @@ export default function GitTab({ project: p }: { project: Project }) {
 
   const st = status.data
   const busy = run.isPending
+  const op = st?.opState ?? null
+  const conflicts = files.filter((f) => f.kind === 'U').length
+  // El motor solo informa la edad si el lock parece huérfano (viejo y sin git vivo en el repo).
+  const staleLock = st?.indexLockAge != null
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-[22px] py-6">
@@ -214,6 +285,64 @@ export default function GitTab({ project: p }: { project: Project }) {
             </>
           )}
         </div>
+
+        <RunningOps repo={p.path} />
+
+        {op && (
+          <div role="alert" className="flex flex-col gap-2.5 rounded-xl border border-warn px-3.5 py-3">
+            <div className="text-[13px] font-semibold text-warn-ink">
+              {OP_LABEL[op] ?? op} en curso
+              {conflicts > 0 && ` · ${conflicts} archivo(s) en conflicto`}
+            </div>
+            <div className="text-[12.5px] leading-relaxed text-sub">
+              {op === 'bisect'
+                ? 'Marca los commits buenos y malos desde la terminal. Aquí puedes terminar el bisect.'
+                : conflicts > 0
+                  ? 'Resuelve los conflictos en tu editor y márcalos con git add (o usa la terminal); después continúa. Mientras tanto el commit normal está desactivado.'
+                  : 'No quedan conflictos: puedes continuar. Mientras tanto el commit normal está desactivado.'}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {op !== 'bisect' && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || conflicts > 0}
+                  title={conflicts > 0 ? 'Quedan conflictos por resolver' : undefined}
+                  onClick={() => void opAction('continue')}
+                >
+                  Continuar
+                </Button>
+              )}
+              {op !== 'merge' && op !== 'bisect' && (
+                <Button size="sm" disabled={busy} onClick={() => void opAction('skip')}>
+                  Omitir commit
+                </Button>
+              )}
+              <Button size="sm" variant="danger" disabled={busy} onClick={() => void opAction('abort')}>
+                {op === 'bisect' ? 'Terminar bisect' : 'Abortar'}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => void runInTerminal(p.id, 'git status').catch((e) => toast(errText(e), 'error'))}
+              >
+                Abrir en terminal
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {staleLock && (
+          <div role="alert" className="flex items-center gap-3 rounded-xl border border-danger-line bg-danger-bg px-3.5 py-3">
+            <div className="min-w-0 flex-1 text-[12.5px] leading-relaxed text-danger">
+              Posible lock huérfano: hay un <span className="font-mono">index.lock</span> de hace{' '}
+              {fmtLockAge(st!.indexLockAge!)} y ningún git trabajando en este repo. Mientras exista, git no puede escribir
+              aquí.
+            </div>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => void removeLock()}>
+              Eliminar
+            </Button>
+          </div>
+        )}
 
         {status.isError && (
           <div className="selectable rounded-xl border border-danger-line bg-danger-bg px-3.5 py-3 text-[12.5px] text-danger">
@@ -286,10 +415,19 @@ export default function GitTab({ project: p }: { project: Project }) {
                 className="w-full resize-y rounded-[10px] border border-line-strong px-3 py-2.5 font-mono text-[13px] leading-normal outline-none placeholder:text-muted focus:border-focus"
               />
               <div className="mt-2.5 flex gap-2">
-                <Button variant="primary" disabled={busy || !selected.length || !message.trim()} onClick={() => void commit(false)}>
+                <Button
+                  variant="primary"
+                  disabled={busy || !!op || !selected.length || !message.trim()}
+                  title={op ? `Termina el ${OP_LABEL[op]?.toLowerCase() ?? op} en curso primero` : undefined}
+                  onClick={() => void commit(false)}
+                >
                   Commit ({selected.length})
                 </Button>
-                <Button disabled={busy || !selected.length || !message.trim()} onClick={() => void commit(true)}>
+                <Button
+                  disabled={busy || !!op || !selected.length || !message.trim()}
+                  title={op ? `Termina el ${OP_LABEL[op]?.toLowerCase() ?? op} en curso primero` : undefined}
+                  onClick={() => void commit(true)}
+                >
                   Commit y push
                 </Button>
                 <Button variant="danger" disabled={busy || !selected.length} onClick={() => void discard()}>
@@ -323,7 +461,16 @@ export default function GitTab({ project: p }: { project: Project }) {
             {log.data?.length === 0 && <div className="px-[13px] py-2.5 text-[12.5px] text-muted">Sin commits todavía</div>}
           </div>
         </div>
+
+        <ActivityPanel repo={p.path} projectId={p.id} />
       </div>
     </div>
   )
+}
+
+function fmtLockAge(secs: number): string {
+  if (secs < 60) return `${secs} s`
+  if (secs < 3600) return `${Math.floor(secs / 60)} min`
+  if (secs < 172800) return `${Math.floor(secs / 3600)} h`
+  return `${Math.floor(secs / 86400)} días`
 }

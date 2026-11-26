@@ -14,10 +14,16 @@ export interface TermSession {
   exited: boolean
 }
 
+export interface ToastAction {
+  label: string
+  run: () => void
+}
+
 interface Toast {
   id: number
   text: string
   kind: 'ok' | 'error'
+  action?: ToastAction
 }
 
 interface State {
@@ -43,7 +49,8 @@ interface State {
   set: (p: Partial<State>) => void
   select: (id: number, tab?: Tab) => void
   toggleGroup: (name: string) => void
-  toast: (text: string, kind?: 'ok' | 'error') => void
+  toast: (text: string, kind?: 'ok' | 'error', action?: ToastAction) => void
+  dismissToast: (id: number) => void
 }
 
 let toastId = 0
@@ -72,11 +79,14 @@ export const useStore = create<State>()(
       set: (p) => set(p),
       select: (id, tab) => set({ selectedId: id, rail: 'proyectos', ...(tab ? { tab } : {}) }),
       toggleGroup: (name) => set({ collapsed: { ...get().collapsed, [name]: !get().collapsed[name] } }),
-      toast: (text, kind = 'ok') => {
+      toast: (text, kind = 'ok', action) => {
         const id = ++toastId
-        set({ toasts: [...get().toasts, { id, text, kind }] })
-        setTimeout(() => set({ toasts: get().toasts.filter((t) => t.id !== id) }), kind === 'error' ? 7000 : 3200)
-      }
+        set({ toasts: [...get().toasts, { id, text, kind, action }] })
+        // Con acción se deja más tiempo para poder pulsarla.
+        const ms = action ? 15000 : kind === 'error' ? 7000 : 3200
+        setTimeout(() => get().dismissToast(id), ms)
+      },
+      dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) })
     }),
     {
       name: 'kerbero-ui',

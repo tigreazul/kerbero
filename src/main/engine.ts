@@ -1,7 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
-type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void }
+type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+
+/**
+ * Red de seguridad por si el motor se queda colgado. Las operaciones git y el clon no la
+ * llevan: el motor ya corta cada comando git por inactividad y uno largo que avanza
+ * (clone de varios GB, hooks con tests) no debe fallar en la UI mientras sigue trabajando.
+ */
+const CALL_TIMEOUT_MS = 15 * 60 * 1000
+const NO_TIMEOUT = (method: string): boolean => method.startsWith('git.') || method === 'projects.clone'
 
 /** Cliente JSON-RPC (una línea por mensaje, stdio) del Core Engine en Rust. */
 export class Engine {
@@ -51,6 +59,7 @@ export class Engine {
     if (msg.id != null && this.pending.has(msg.id)) {
       const p = this.pending.get(msg.id)!
       this.pending.delete(msg.id)
+      clearTimeout(p.timer)
       if (msg.error) p.reject(new Error(msg.error.message ?? 'Error del motor'))
       else p.resolve(msg.result)
     } else if (msg.method) {
@@ -59,7 +68,10 @@ export class Engine {
   }
 
   private failAll(err: Error): void {
-    for (const p of this.pending.values()) p.reject(err)
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(err)
+    }
     this.pending.clear()
   }
 
@@ -69,7 +81,13 @@ export class Engine {
     if (!child) throw new Error('El motor no está en ejecución')
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      const timer = setTimeout(
+        () => {
+          if (this.pending.delete(id)) reject(new Error(`El motor no respondió a ${method} a tiempo`))
+        },
+        NO_TIMEOUT(method) ? 2 ** 31 - 1 : CALL_TIMEOUT_MS
+      )
+      this.pending.set(id, { resolve, reject, timer })
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: params ?? {} }) + '\n')
     })
   }

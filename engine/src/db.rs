@@ -31,10 +31,17 @@ pub struct Project {
     pub pinned: bool,
     pub notes: String,
     pub missing: bool,
+    pub upstream: Option<String>,
+    pub ahead: i64,
+    pub behind: i64,
+    pub last_fetch_at: Option<i64>,
+    pub op_state: Option<String>,
+    pub stash_count: i64,
 }
 
 const COLS: &str = "id, path, name, rel_path, group_name, tech, description, has_git, branch, \
-    dirty_count, last_commit_at, last_commit_msg, modified_at, status, pinned, notes, missing";
+    dirty_count, last_commit_at, last_commit_msg, modified_at, status, pinned, notes, missing, \
+    upstream, ahead, behind, last_fetch_at, op_state, stash_count";
 
 #[derive(Serialize, FromRow)]
 pub struct Root {
@@ -152,8 +159,9 @@ pub async fn upsert(
     // con una instantánea vieja de la base (lecturas desfasadas en modo WAL).
     sqlx::query(
         "INSERT INTO projects (root_id, path, name, rel_path, group_name, group_custom, tech, description,
-            has_git, branch, dirty_count, last_commit_at, last_commit_msg, modified_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            has_git, branch, dirty_count, last_commit_at, last_commit_msg, modified_at, created_at, updated_at,
+            upstream, ahead, behind, last_fetch_at, op_state, stash_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET
             root_id = COALESCE(excluded.root_id, root_id),
             name = excluded.name,
@@ -167,6 +175,12 @@ pub async fn upsert(
             last_commit_at = excluded.last_commit_at,
             last_commit_msg = excluded.last_commit_msg,
             modified_at = excluded.modified_at,
+            upstream = excluded.upstream,
+            ahead = excluded.ahead,
+            behind = excluded.behind,
+            last_fetch_at = excluded.last_fetch_at,
+            op_state = excluded.op_state,
+            stash_count = excluded.stash_count,
             missing = 0,
             updated_at = excluded.updated_at",
     )
@@ -186,6 +200,12 @@ pub async fn upsert(
     .bind(modified)
     .bind(t)
     .bind(t)
+    .bind(&s.upstream)
+    .bind(s.ahead)
+    .bind(s.behind)
+    .bind(s.last_fetch_at)
+    .bind(&s.op_state)
+    .bind(s.stash_count)
     .execute(pool)
     .await?;
     let (id,): (i64,) = sqlx::query_as("SELECT id FROM projects WHERE path = ?").bind(&f.path).fetch_one(pool).await?;
@@ -196,7 +216,8 @@ pub async fn upsert(
 pub async fn save_git_summary(pool: &SqlitePool, id: i64, s: &Summary) -> Result<()> {
     sqlx::query(
         "UPDATE projects SET has_git = ?, branch = ?, dirty_count = ?, last_commit_at = ?,
-            last_commit_msg = ?, modified_at = MAX(COALESCE(modified_at, 0), COALESCE(?, 0)), updated_at = ?
+            last_commit_msg = ?, modified_at = MAX(COALESCE(modified_at, 0), COALESCE(?, 0)), updated_at = ?,
+            upstream = ?, ahead = ?, behind = ?, last_fetch_at = ?, op_state = ?, stash_count = ?
          WHERE id = ?",
     )
     .bind(s.has_git)
@@ -206,6 +227,12 @@ pub async fn save_git_summary(pool: &SqlitePool, id: i64, s: &Summary) -> Result
     .bind(&s.last_commit_msg)
     .bind(s.last_commit_at)
     .bind(now())
+    .bind(&s.upstream)
+    .bind(s.ahead)
+    .bind(s.behind)
+    .bind(s.last_fetch_at)
+    .bind(&s.op_state)
+    .bind(s.stash_count)
     .bind(id)
     .execute(pool)
     .await?;

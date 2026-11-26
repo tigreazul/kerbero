@@ -86,6 +86,7 @@ async fn main() -> Result<()> {
         }
     });
 
+    git::runner::init(tx.clone());
     let ctx = Arc::new(Ctx { pool, out: tx, ptys: pty::PtyManager::default(), agents: agent::AgentManager::default(), data_dir });
     agent::recover(&ctx).await?;
     ctx.emit("engine.ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
@@ -275,6 +276,38 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
             let out = git::switch(&path, &p_str(&p, "branch")?).await;
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.opAction" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = git::op_action(&path, &p_str(&p, "action")?).await;
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.removeIndexLock" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = git::remove_index_lock(&path).await;
+            let project = refresh(ctx, id, &path).await?;
+            out?;
+            Ok(json!({ "project": project }))
+        }
+        "git.activity" => {
+            let repo = match p.get("projectId").and_then(Value::as_i64) {
+                Some(id) => Some(db::project_path(&ctx.pool, id).await?),
+                None => None,
+            };
+            Ok(serde_json::to_value(git::activity(repo.as_deref()))?)
+        }
+        "git.clearActivity" => {
+            let repo = match p.get("projectId").and_then(Value::as_i64) {
+                Some(id) => Some(db::project_path(&ctx.pool, id).await?),
+                None => None,
+            };
+            git::clear_activity(repo.as_deref());
+            Ok(Value::Null)
+        }
+        "git.cancel" => {
+            let id = p.get("id").and_then(Value::as_u64).ok_or_else(|| anyhow!("falta el parámetro 'id'"))?;
+            Ok(json!(git::cancel(id)))
         }
         "git.discard" => {
             let (id, path) = project_path(ctx, &p).await?;

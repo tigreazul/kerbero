@@ -4,7 +4,7 @@ import type { Project } from '@shared/types'
 import { errText } from '../lib/api'
 import { useAppInfo } from '../lib/queries'
 import { useStore } from '../lib/store'
-import { attachTerminal, createTerminal, disposeTerminal, fitTerminal } from '../lib/terminals'
+import { attachTerminal, disposeTerminal, fitTerminal, runInTerminal } from '../lib/terminals'
 
 export default function TerminalTab({ project: p }: { project: Project }) {
   const { sessions, activeSession, set, toast } = useStore()
@@ -15,12 +15,7 @@ export default function TerminalTab({ project: p }: { project: Project }) {
 
   const launch = async (label: string, command?: string): Promise<void> => {
     try {
-      const id = await createTerminal(p.id, command)
-      const s = useStore.getState()
-      s.set({
-        sessions: [...s.sessions, { id, projectId: p.id, label, exited: false }],
-        activeSession: { ...s.activeSession, [p.id]: id }
-      })
+      await runInTerminal(p.id, command, label)
     } catch (e) {
       toast(errText(e), 'error')
     }
