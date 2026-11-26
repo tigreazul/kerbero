@@ -24,6 +24,11 @@ export interface Project {
   lastFetchAt: number | null
   opState: GitOpState | null
   stashCount: number
+  /** Comandos (uno por línea) que se ejecutan en cada worktree nuevo de este proyecto. */
+  setupCommands: string
+  /** Carpeta git compartida (la del repo principal si es un worktree). */
+  commonDir: string | null
+  isWorktree: boolean
 }
 
 export type GitOpState = 'merge' | 'rebase' | 'am' | 'cherry-pick' | 'revert' | 'bisect'
@@ -238,6 +243,8 @@ export interface GitPrefs {
   gitPath: string
   /** Instrucciones para la IA de mensajes de commit; vacío = las de Kerbero. */
   commitPrompt: string
+  /** Copia de los cambios en el stash antes de cada turno del agente con permiso de edición. */
+  snapshotBeforeAgent: boolean
 }
 
 export interface BulkItem {
@@ -346,4 +353,67 @@ export interface ReflogEntry {
   selector: string
   action: string
   at: number
+}
+
+// ── Ramas, tags, stash y worktrees (Fase 4) ────────────────────────────
+
+export interface Branch {
+  /** Nombre corto: 'main', 'origin/main'. */
+  name: string
+  remote: boolean
+  current: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  /** Su rama remota ya no existe. */
+  gone: boolean
+  hash: string
+  at: number
+  author: string
+  subject: string
+  /** Carpeta del worktree que la tiene abierta (si es otra). */
+  worktree: string | null
+}
+
+export interface Tag {
+  name: string
+  hash: string
+  annotated: boolean
+  message: string
+  at: number
+}
+
+export interface Refs {
+  branches: Branch[]
+  tags: Tag[]
+  defaultBranch: string | null
+}
+
+export interface StaleBranch {
+  name: string
+  reason: 'gone' | 'merged'
+  worktree: string | null
+}
+
+export interface StashEntry {
+  index: number
+  selector: string
+  hash: string
+  message: string
+  branch: string | null
+  at: number
+  files: number
+}
+
+export interface Worktree {
+  path: string
+  head: string | null
+  branch: string | null
+  detached: boolean
+  bare: boolean
+  main: boolean
+  locked: string | null
+  prunable: boolean
+  current: boolean
+  dirty: number | null
 }

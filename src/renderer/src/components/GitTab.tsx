@@ -4,15 +4,18 @@ import type { GitStatus, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
 import { runInTerminal } from '../lib/terminals'
-import { usePatchProject } from '../lib/queries'
+import { usePatchProject, useProvider } from '../lib/queries'
 import { type GitView, useStore } from '../lib/store'
 import { ActivityPanel, RunningOps } from './GitActivity'
 import type { RunGit } from './GitToolbar'
 import DiffViewer from './DiffViewer'
 import { DiffPane, type Picked, StagingLists } from './GitChanges'
+import GitBranches from './GitBranches'
 import GitCompare from './GitCompare'
 import GitFileView from './GitFileView'
 import GitHistory from './GitHistory'
+import GitStash from './GitStash'
+import GitWorktrees from './GitWorktrees'
 import GitCommitBox from './GitCommitBox'
 import { GitRemotes } from './GitRemotes'
 import GitToolbar from './GitToolbar'
@@ -99,6 +102,8 @@ export default function GitTab({ project: p }: { project: Project }) {
   const patch = usePatchProject()
   const toast = useStore((s) => s.toast)
   const view = useStore((s) => s.gitView)
+  const select = useStore((s) => s.select)
+  const { provider, model } = useProvider()
   const split = useStore((s) => s.gitSplit)
   const set = useStore((s) => s.set)
   const [picked, setPicked] = useState<Picked | null>(null)
@@ -169,7 +174,11 @@ export default function GitTab({ project: p }: { project: Project }) {
         toast(text, 'error')
       }
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: ['git', p.id] })
+    onSettled: (_r, _e, v) => {
+      // Quitar un worktree lo saca del catálogo (barra lateral).
+      if (v.method === 'git.worktreeRemove') void qc.invalidateQueries({ queryKey: ['catalog'] })
+      return qc.invalidateQueries({ queryKey: ['git', p.id] })
+    }
   })
 
   // ⌘L fetch · ⌘⇧L pull, mientras la pestaña Git está abierta.
@@ -257,6 +266,9 @@ export default function GitTab({ project: p }: { project: Project }) {
   const views: { value: GitView; label: string }[] = [
     { value: 'cambios', label: files.length ? `Cambios · ${files.length}` : 'Cambios' },
     { value: 'historial', label: 'Historial' },
+    { value: 'ramas', label: 'Ramas' },
+    { value: 'stash', label: p.stashCount ? `Stash · ${p.stashCount}` : 'Stash' },
+    { value: 'worktrees', label: 'Worktrees' },
     { value: 'comparar', label: 'Comparar' },
     { value: 'remotos', label: 'Remotos' },
     { value: 'actividad', label: 'Actividad' }
@@ -356,7 +368,31 @@ export default function GitTab({ project: p }: { project: Project }) {
             <ChangesDiff p={p} picked={picked} files={files} run={runGit} busy={busy} />
           </div>
         </div>
-      ) : view === 'historial' ? null : view === 'comparar' ? (
+      ) : view === 'historial' ? null : view === 'ramas' ? (
+        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+          <GitBranches
+            p={p}
+            run={runGit}
+            busy={busy}
+            onShowCommit={(h) => {
+              setFocus({ hash: h, n: (focus?.n ?? 0) + 1 })
+              set({ gitView: 'historial' })
+            }}
+            onCompare={(a, b) => {
+              setCmp({ a, b, n: cmp.n + 1 })
+              set({ gitView: 'comparar' })
+            }}
+          />
+        </div>
+      ) : view === 'stash' ? (
+        <div className="flex min-h-0 flex-1 border-t border-line">
+          <GitStash p={p} run={runGit} busy={busy} dirty={files.length} provider={provider} model={model} />
+        </div>
+      ) : view === 'worktrees' ? (
+        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+          <GitWorktrees p={p} run={runGit} busy={busy} onOpenProject={(id) => select(id, 'git')} />
+        </div>
+      ) : view === 'comparar' ? (
         <div className="flex min-h-0 flex-1 border-t border-line">
           <GitCompare key={cmp.n} p={p} a={cmp.a} b={cmp.b} />
         </div>

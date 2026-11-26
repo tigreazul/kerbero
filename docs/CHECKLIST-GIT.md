@@ -2,7 +2,7 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **67 / 128**
+Progreso: **83 / 128**
 
 | Fase | Hechos |
 |---|---|
@@ -10,7 +10,7 @@ Progreso: **67 / 128**
 | 1 Multiproyecto y remoto | 14 / 14 ✅ |
 | 2 GitTab, staging y commit | 17 / 17 ✅ |
 | 3 Historial y diff | 22 / 22 ✅ |
-| 4 Ramas, stash, worktrees | 0 / 16 |
+| 4 Ramas, stash, worktrees | 16 / 16 ✅ |
 | 5 Grafo | 0 / 8 |
 | 6 Merge, rebase, conflictos | 0 / 12 |
 | 7 IA y agente | 0 / 6 |
@@ -100,22 +100,22 @@ Progreso: **67 / 128**
 
 ## Fase 4 — Ramas, tags, stash y worktrees
 
-- [ ] 4.1 Listado de refs (locales, remotas, tags, tracking)
-- [ ] 4.2 Crear / renombrar / borrar rama (local y remota)
-- [ ] 4.3 Checkout de rama remota como tracking + cambiar upstream
-- [ ] 4.4 Carpetas por prefijo, ramas fijadas, orden por uso, filtro
-- [ ] 4.5 Ayudas de nombre de rama
-- [ ] 4.6 Detección y borrado en lote de ramas obsoletas
-- [ ] 4.7 Fast-forward sin checkout
-- [ ] 4.8 Tags: crear, borrar, push
-- [ ] 4.9 Stash: listar, crear (mensaje, archivos, untracked), aplicar, pop
-- [ ] 4.10 Stash: ver, aplicar un archivo, renombrar, borrar
-- [ ] 4.11 Mensaje de stash con IA
-- [ ] 4.12 Snapshot de stash automático antes de que edite el agente
-- [ ] 4.13 Worktrees: listar, crear, eliminar, bloquear
-- [ ] 4.14 Relacionar worktrees con su repo padre en el catálogo
-- [ ] 4.15 Comandos de setup por worktree
-- [ ] 4.16 Limpieza de rama / worktree tras merge
+- [x] 4.1 Listado de refs (locales, remotas, tags, tracking)
+- [x] 4.2 Crear / renombrar / borrar rama (local y remota)
+- [x] 4.3 Checkout de rama remota como tracking + cambiar upstream
+- [x] 4.4 Carpetas por prefijo, ramas fijadas, orden por uso, filtro
+- [x] 4.5 Ayudas de nombre de rama
+- [x] 4.6 Detección y borrado en lote de ramas obsoletas
+- [x] 4.7 Fast-forward sin checkout
+- [x] 4.8 Tags: crear, borrar, push
+- [x] 4.9 Stash: listar, crear (mensaje, archivos, untracked), aplicar, pop
+- [x] 4.10 Stash: ver, aplicar un archivo, renombrar, borrar
+- [x] 4.11 Mensaje de stash con IA
+- [x] 4.12 Snapshot de stash automático antes de que edite el agente (incluye archivos nuevos; no espera a un fetch en curso)
+- [x] 4.13 Worktrees: listar, crear, eliminar, bloquear
+- [x] 4.14 Relacionar worktrees con su repo padre en el catálogo
+- [x] 4.15 Comandos de setup por worktree
+- [x] 4.16 Limpieza de rama / worktree tras merge
 
 ## Fase 5 — Grafo de commits
 

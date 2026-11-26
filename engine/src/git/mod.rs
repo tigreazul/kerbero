@@ -1,6 +1,7 @@
 //! Operaciones Git mediante la CLI del sistema.
 
 pub mod history;
+pub mod refs;
 pub mod remote;
 pub mod runner;
 pub mod templates;
@@ -28,6 +29,10 @@ pub struct Summary {
     pub last_fetch_at: Option<i64>,
     pub op_state: Option<String>,
     pub stash_count: i64,
+    /// Carpeta git compartida (la del repo principal en un worktree enlazado).
+    pub common_dir: Option<String>,
+    /// Es un worktree enlazado de otro repo.
+    pub is_worktree: bool,
 }
 
 #[derive(Serialize)]
@@ -320,6 +325,8 @@ pub async fn summary(path: &str) -> Summary {
         ..Default::default()
     };
     if let Some(p) = &st.paths {
+        s.common_dir = Some(p.common_dir.to_string_lossy().into_owned());
+        s.is_worktree = p.git_dir != p.common_dir;
         // Un worktree enlazado escribe su propio FETCH_HEAD; vale el fetch más reciente.
         s.last_fetch_at = mtime(&p.git_dir.join("FETCH_HEAD")).max(mtime(&p.common_dir.join("FETCH_HEAD")));
         s.stash_count = std::fs::read_to_string(p.common_dir.join("logs/refs/stash"))
@@ -1441,6 +1448,157 @@ mod tests {
         assert!(rl[0].at > 1_700_000_000, "{:?}", rl.iter().map(|r| (&r.action, r.at)).collect::<Vec<_>>());
         // En HEAD separado, "(HEAD detached …)" no es una rama.
         assert!(show(p, "HEAD").await.unwrap().branches.iter().all(|b| !b.starts_with('(')));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn branches_tags_ff_and_stale() {
+        use refs::*;
+        let (d, remote) = repo_with_remote("refs");
+        let p = d.to_str().unwrap();
+        create_branch(p, "feat/x", None, false).await.unwrap();
+        assert!(create_branch(p, "-x", None, false).await.is_err());
+        assert!(create_branch(p, "a..b", None, false).await.is_err());
+        rename_branch(p, "feat/x", "feat/y").await.unwrap();
+        let r = refs(p).await.unwrap();
+        assert!(r.branches.iter().any(|b| b.name == "feat/y" && !b.remote));
+        assert!(r.branches.iter().any(|b| b.name == "origin/main" && b.remote));
+        assert!(r.branches.iter().any(|b| b.name == "main" && b.current && b.upstream.as_deref() == Some("origin/main")));
+        assert_eq!(r.default_branch.as_deref(), Some("main"));
+        // Tags anotado y ligero, push y borrado remoto.
+        create_tag(p, "v1", "HEAD", Some("primera")).await.unwrap();
+        create_tag(p, "ligero", "HEAD", None).await.unwrap();
+        let r = refs(p).await.unwrap();
+        assert!(r.tags.iter().any(|t| t.name == "v1" && t.annotated && t.message == "primera"));
+        assert!(r.tags.iter().any(|t| t.name == "ligero" && !t.annotated));
+        push_tag(p, "origin", "v1", false).await.unwrap();
+        let rt = StdCommand::new("git").arg("-C").arg(&remote).arg("tag").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&rt.stdout).trim(), "v1");
+        push_tag(p, "origin", "v1", true).await.unwrap();
+        delete_tag(p, "ligero").await.unwrap();
+        // Fast-forward de otra rama sin cambiarse: feat/y sigue a origin/feat/y que avanzó.
+        sh(&d, &["push", "-q", "-u", "origin", "feat/y"]);
+        let other = clone_of(&remote, "refs-other");
+        sh(&other, &["switch", "-q", "feat/y"]);
+        sh(&other, &["commit", "-q", "--allow-empty", "-m", "remoto"]);
+        sh(&other, &["push", "-q"]);
+        fast_forward(p, "feat/y").await.unwrap();
+        let tip = StdCommand::new("git").arg("-C").arg(&d).args(["log", "-1", "--format=%s", "feat/y"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&tip.stdout).trim(), "remoto");
+        assert!(fast_forward(p, "main").await.is_err(), "la actual se actualiza con pull");
+        // Ramas obsoletas: una fusionada y otra cuyo remoto se borró.
+        // "hecha" tiene un commit propio que luego se fusiona en main; "recien" está en el mismo
+        // commit que main (recién creada) y no debe sugerirse.
+        create_branch(p, "hecha", None, true).await.unwrap();
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "trabajo"]);
+        sh(&d, &["switch", "-q", "main"]);
+        sh(&d, &["merge", "-q", "--no-ff", "-m", "merge hecha", "hecha"]);
+        create_branch(p, "recien", None, false).await.unwrap();
+        sh(&d, &["push", "-q", "-u", "origin", "feat/y"]);
+        delete_remote_branch(p, "origin", "feat/y").await.unwrap();
+        sh(&d, &["fetch", "-q", "--prune"]);
+        let stale = stale_branches(p).await.unwrap();
+        assert!(stale.iter().any(|s| s.name == "hecha" && s.reason == "merged"));
+        assert!(stale.iter().any(|s| s.name == "feat/y" && s.reason == "gone"));
+        assert!(stale.iter().all(|s| s.name != "main"));
+        assert!(stale.iter().all(|s| s.name != "recien"));
+        assert!(delete_branch(p, "feat/y", false).await.is_err(), "no fusionada: pide forzar");
+        delete_branch(p, "feat/y", true).await.unwrap();
+        // checkout de rama remota crea la local con tracking.
+        sh(&other, &["switch", "-q", "-c", "nueva"]);
+        sh(&other, &["push", "-q", "-u", "origin", "nueva"]);
+        sh(&d, &["fetch", "-q"]);
+        checkout_remote(p, "origin/nueva").await.unwrap();
+        assert_eq!(status(p).await.unwrap().upstream.as_deref(), Some("origin/nueva"));
+        set_upstream(p, "nueva", None).await.unwrap();
+        assert_eq!(status(p).await.unwrap().upstream, None);
+        for x in [&d, &remote, &other] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[tokio::test]
+    async fn stash_full_cycle_and_snapshot() {
+        use refs::*;
+        let d = repo("stash2");
+        let p = d.to_str().unwrap();
+        assert!(stash_push(p, &StashPush::default()).await.is_err(), "sin cambios");
+        std::fs::write(d.join("a.txt"), "cambio\n").unwrap();
+        std::fs::write(d.join("nuevo.txt"), "n\n").unwrap();
+        stash_push(p, &StashPush { message: Some("mi stash".into()), include_untracked: true, ..Default::default() }).await.unwrap();
+        assert!(status(p).await.unwrap().files.is_empty());
+        let l = stash_list(p).await.unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].message.as_str(), l[0].branch.as_deref(), l[0].files), ("On main: mi stash", Some("main"), 2));
+        let show = stash_show(p, 0, None).await.unwrap();
+        assert!(show.contains("+cambio") && show.contains("nuevo.txt"));
+        // Traer un solo archivo (sin seguimiento → desde ^3).
+        stash_apply_file(p, 0, None, "nuevo.txt").await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("nuevo.txt")).unwrap(), "n\n");
+        std::fs::remove_file(d.join("nuevo.txt")).unwrap();
+        stash_rename(p, 0, None, "renombrado").await.unwrap();
+        let l = stash_list(p).await.unwrap();
+        assert_eq!((l.len(), l[0].message.as_str()), (1, "renombrado"));
+        stash_apply(p, 0, None, true, false).await.unwrap();
+        assert!(stash_list(p).await.unwrap().is_empty());
+        assert_eq!(status(p).await.unwrap().files.len(), 2);
+        // Snapshot: copia en la lista sin tocar el árbol.
+        assert!(stash_snapshot(p, "kerbero: antes del agente", false).await.unwrap());
+        assert_eq!(status(p).await.unwrap().files.len(), 2);
+        assert_eq!(stash_list(p).await.unwrap()[0].message, "kerbero: antes del agente");
+        // La copia incluye los archivos nuevos (nuevo.txt) y no limpió nada.
+        assert!(stash_show(p, 0, None).await.unwrap().contains("nuevo.txt"));
+        assert!(d.join("nuevo.txt").exists());
+        // Por hash: aunque otro stash se meta arriba, se opera el correcto.
+        let target = stash_list(p).await.unwrap()[0].hash.clone();
+        std::fs::write(d.join("a.txt"), "otro\n").unwrap();
+        assert!(stash_snapshot(p, "encima", true).await.unwrap());
+        stash_drop(p, 0, Some(&target)).await.unwrap();
+        let l = stash_list(p).await.unwrap();
+        assert_eq!((l.len(), l[0].message.as_str()), (1, "encima"));
+        assert!(stash_drop(p, 0, Some("0000000000000000000000000000000000000000")).await.is_err());
+        stash_drop(p, 0, None).await.unwrap();
+        assert!(stash_drop(p, 3, None).await.is_err());
+        // Solo archivos nuevos: también hay copia.
+        sh(&d, &["checkout", "-q", "--", "a.txt"]);
+        assert!(stash_snapshot(p, "solo nuevos", true).await.unwrap());
+        // Ocupado: sin esperar, falla en lugar de bloquear.
+        let g = lock(p).await;
+        assert!(stash_snapshot(p, "x", false).await.is_err());
+        drop(g);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn worktrees_add_list_lock_remove_and_setup() {
+        use refs::*;
+        let d = repo("wt");
+        let p = d.to_str().unwrap();
+        let dir = worktree_add(p, &WorktreeAdd { branch: "feat/wt".into(), new_branch: true, ..Default::default() }).await.unwrap();
+        assert!(dir.ends_with("kerbero-test-wt-".to_string().as_str()) || dir.contains(".worktrees/feat-wt"));
+        let list = worktrees(p).await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].main && list[0].current);
+        assert_eq!(list[1].branch.as_deref(), Some("feat/wt"));
+        assert_eq!(list[1].dirty, Some(0));
+        let s = summary(&dir).await;
+        assert!(s.is_worktree);
+        assert!(!summary(p).await.is_worktree);
+        // La rama abierta en el worktree aparece con su carpeta.
+        assert!(refs(p).await.unwrap().branches.iter().any(|b| b.name == "feat/wt" && b.worktree.is_some()));
+        // Comandos de preparación.
+        run_setup(&dir, "# comentario\necho hola > listo.txt\n").await.unwrap();
+        assert!(Path::new(&dir).join("listo.txt").exists());
+        assert!(run_setup(&dir, "false").await.is_err());
+        worktree_lock(p, &dir, true, Some("en uso")).await.unwrap();
+        assert_eq!(worktrees(p).await.unwrap()[1].locked.as_deref(), Some("en uso"));
+        worktree_lock(p, &dir, false, None).await.unwrap();
+        assert!(worktree_remove(p, &dir, false).await.is_err(), "tiene listo.txt sin seguimiento");
+        worktree_remove(p, &dir, true).await.unwrap();
+        assert_eq!(worktrees(p).await.unwrap().len(), 1);
+        assert!(worktree_remove(p, p, true).await.is_err(), "el principal no se quita");
+        assert!(worktree_add(p, &WorktreeAdd { branch: "nope".into(), ..Default::default() }).await.is_err());
+        let _ = std::fs::remove_dir_all(Path::new(&dir).parent().unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }
 

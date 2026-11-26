@@ -86,6 +86,18 @@ export default function GitSettings() {
             <input type="checkbox" checked={p.autostash} onChange={(e) => put({ autostash: e.target.checked })} className="accent-ink" />
             <span className="flex-1">Guardar y reaplicar cambios sin commitear al hacer pull (autostash)</span>
           </label>
+          <label className="flex items-center gap-3 border-b border-line-soft px-3.5 py-2.5">
+            <input
+              type="checkbox"
+              checked={p.snapshotBeforeAgent}
+              onChange={(e) => put({ snapshotBeforeAgent: e.target.checked })}
+              className="accent-ink"
+            />
+            <span className="flex-1">
+              Guardar una copia de los cambios (en Stash, incluidos los archivos nuevos) antes de que el agente edite un
+              proyecto
+            </span>
+          </label>
           <label className="flex items-center gap-3 px-3.5 py-2.5">
             <input type="checkbox" checked={p.notify} onChange={(e) => put({ notify: e.target.checked })} className="accent-ink" />
             <span className="flex-1">Notificaciones de macOS (commits nuevos tras el fetch, fin de acciones en lote)</span>

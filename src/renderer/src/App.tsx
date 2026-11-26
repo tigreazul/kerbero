@@ -78,6 +78,7 @@ export default function App() {
         }
         if (ev.method.startsWith('git.')) return handleGitEvent(ev)
         if (ev.method === 'engine.exit') return resetActivity()
+        if (ev.method === 'app.warning') return useStore.getState().toast(String(ev.params?.message ?? ''), 'error')
         if (ev.method === 'engine.ready') return void loadActivity().catch(() => {})
         if (!ev.method.startsWith('pty.')) return
         const ended = handleTerminalEvent(ev)

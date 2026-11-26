@@ -72,6 +72,11 @@ function Row({ p, color, indent, sessions = [] }: { p: Project; color?: string; 
       ) : (
         p.status !== 'activo' && <span className="flex-none text-[11px] text-muted">{p.status}</span>
       )}
+      {p.isWorktree && (
+        <span className="flex-none rounded bg-seg px-1 text-[10.5px] text-muted" title="Worktree de otro repositorio">
+          worktree
+        </span>
+      )}
       {p.opState && (
         <span className="flex-none rounded bg-danger-bg px-1 font-mono text-[10.5px] font-medium text-danger" title={`${p.opState} en curso`}>
           {p.opState}

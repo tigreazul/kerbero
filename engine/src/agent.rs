@@ -175,6 +175,15 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
     if text.is_empty() {
         bail!("escribe una instrucción");
     }
+    // Antes de dejar que el agente edite: copia de los cambios sin commitear en la lista de
+    // stash (sin tocar el árbol), para poder volver a este punto.
+    if a.can_edit && crate::gitbg::prefs(ctx).await.snapshot_before_agent {
+        let msg = format!("kerbero: antes del agente {}", crate::fmt_local_time());
+        // Sin esperar a un fetch o push en curso; si no se pudo, se avisa y el agente sigue.
+        if let Err(e) = crate::git::refs::stash_snapshot(&a.path, &msg, false).await {
+            ctx.emit("app.warning", json!({ "message": format!("No se guardó la copia de tus cambios antes del agente: {e:#}") }));
+        }
+    }
     if let Some(m) = &a.model {
         if !m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c)) {
             bail!("modelo inválido");

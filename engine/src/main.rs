@@ -35,6 +35,17 @@ impl Ctx {
     }
 }
 
+/// Fecha y hora local legible (para mensajes como los de los stash de respaldo).
+pub fn fmt_local_time() -> String {
+    std::process::Command::new("date")
+        .arg("+%Y-%m-%d %H:%M")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| now().to_string())
+}
+
 /// Nanosegundos actuales (para nombres temporales únicos).
 pub fn now_nanos() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
@@ -545,6 +556,97 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
                     git::history::apply_patch(&path, &p_str(&p, "patch")?, flag("cached"), flag("reverse")).await
                 }
             };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.refs" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::refs::refs(&path).await?)?)
+        }
+        "git.staleBranches" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::refs::stale_branches(&path).await?)?)
+        }
+        "git.stashList" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::refs::stash_list(&path).await?)?)
+        }
+        "git.stashShow" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let hash = p.get("hash").and_then(Value::as_str);
+            Ok(json!(git::refs::stash_show(&path, p_i64(&p, "index")? as usize, hash).await?))
+        }
+        "git.worktrees" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::refs::worktrees(&path).await?)?)
+        }
+        "git.worktreeDefaultDir" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(json!(git::refs::default_worktree_dir(&path, &p_str(&p, "branch")?).to_string_lossy()))
+        }
+        "git.worktreeAdd" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let o: git::refs::WorktreeAdd = serde_json::from_value(p.clone())?;
+            let dir = git::refs::worktree_add(&path, &o).await?;
+            // El worktree entra al catálogo en el mismo grupo que su repo.
+            let parent = db::get_project(&ctx.pool, id).await?;
+            let new_id = scanner::add_single(ctx, &dir, &parent.group_name).await?;
+            let setup = if parent.setup_commands.trim().is_empty() {
+                None
+            } else {
+                Some(git::refs::run_setup(&dir, &parent.setup_commands).await.map_err(|e| format!("{e:#}")))
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({
+                "output": dir,
+                "project": project,
+                "worktreeProject": db::get_project(&ctx.pool, new_id).await?,
+                "setupError": setup.and_then(|r| r.err()),
+            }))
+        }
+        "git.branchCreate" | "git.branchRename" | "git.branchDelete" | "git.branchDeleteRemote" | "git.checkoutRemote"
+        | "git.setUpstream" | "git.fastForward" | "git.tagCreate" | "git.tagDelete" | "git.tagPush" | "git.stashPush"
+        | "git.stashApply" | "git.stashDrop" | "git.stashRename" | "git.stashApplyFile" | "git.worktreeRemove"
+        | "git.worktreeLock" | "git.worktreePrune" | "git.stashSnapshot" => {
+            use git::refs as r;
+            let (id, path) = project_path(ctx, &p).await?;
+            let s = |k: &str| p_str(&p, k);
+            let opt = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+            let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let idx = || p_i64(&p, "index").map(|i| i.max(0) as usize);
+            // Proyectos del catálogo en la carpeta del worktree (antes de borrarla: después ya no
+            // se puede resolver su ruta real).
+            let hidden_ids = if method == "git.worktreeRemove" { db::ids_for_path(&ctx.pool, &s("worktree")?).await? } else { vec![] };
+            let out = match method {
+                "git.branchCreate" => r::create_branch(&path, s("name")?.trim(), opt("from").as_deref(), flag("checkout")).await,
+                "git.branchRename" => r::rename_branch(&path, &s("name")?, s("newName")?.trim()).await,
+                "git.branchDelete" => r::delete_branch(&path, &s("name")?, flag("force")).await,
+                "git.branchDeleteRemote" => r::delete_remote_branch(&path, &s("remote")?, &s("name")?).await,
+                "git.checkoutRemote" => r::checkout_remote(&path, &s("name")?).await,
+                "git.setUpstream" => r::set_upstream(&path, &s("name")?, opt("upstream").as_deref()).await,
+                "git.fastForward" => r::fast_forward(&path, &s("name")?).await,
+                "git.tagCreate" => r::create_tag(&path, s("name")?.trim(), &s("rev")?, opt("message").as_deref()).await,
+                "git.tagDelete" => r::delete_tag(&path, &s("name")?).await,
+                "git.tagPush" => r::push_tag(&path, &s("remote")?, &s("name")?, flag("delete")).await,
+                "git.stashPush" => r::stash_push(&path, &serde_json::from_value(p.clone())?).await,
+                "git.stashApply" => r::stash_apply(&path, idx()?, opt("hash").as_deref(), flag("pop"), flag("restoreIndex")).await,
+                "git.stashDrop" => r::stash_drop(&path, idx()?, opt("hash").as_deref()).await,
+                "git.stashRename" => r::stash_rename(&path, idx()?, opt("hash").as_deref(), &s("message")?).await,
+                "git.stashApplyFile" => r::stash_apply_file(&path, idx()?, opt("hash").as_deref(), &s("file")?).await,
+                "git.stashSnapshot" => match r::stash_snapshot(&path, s("message")?.trim(), true).await {
+                    Ok(true) => Ok("snapshot".into()),
+                    Ok(false) => Err(anyhow!("no había cambios que copiar")),
+                    Err(e) => Err(e),
+                },
+                "git.worktreeRemove" => r::worktree_remove(&path, &s("worktree")?, flag("force")).await,
+                "git.worktreeLock" => r::worktree_lock(&path, &s("worktree")?, flag("lock"), opt("reason").as_deref()).await,
+                _ => r::worktree_prune(&path).await,
+            };
+            if method == "git.worktreeRemove" && out.is_ok() {
+                for pid in &hidden_ids {
+                    db::update_project(&ctx.pool, *pid, &json!({ "hidden": true })).await?;
+                }
+            }
             let project = refresh(ctx, id, &path).await?;
             Ok(json!({ "output": out?, "project": project }))
         }

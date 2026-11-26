@@ -37,6 +37,8 @@ pub struct Prefs {
     pub git_path: String,
     /// Instrucciones para generar mensajes de commit con IA; vacío = las de Kerbero.
     pub commit_prompt: String,
+    /// Copia de los cambios en el stash antes de cada turno del agente con permiso de edición.
+    pub snapshot_before_agent: bool,
 }
 
 impl Default for Prefs {
@@ -52,6 +54,7 @@ impl Default for Prefs {
             identities: HashMap::new(),
             git_path: String::new(),
             commit_prompt: String::new(),
+            snapshot_before_agent: true,
         }
     }
 }

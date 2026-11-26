@@ -37,11 +37,14 @@ pub struct Project {
     pub last_fetch_at: Option<i64>,
     pub op_state: Option<String>,
     pub stash_count: i64,
+    pub setup_commands: String,
+    pub common_dir: Option<String>,
+    pub is_worktree: bool,
 }
 
 const COLS: &str = "id, path, name, rel_path, group_name, tech, description, has_git, branch, \
     dirty_count, last_commit_at, last_commit_msg, modified_at, status, pinned, notes, missing, \
-    upstream, ahead, behind, last_fetch_at, op_state, stash_count";
+    upstream, ahead, behind, last_fetch_at, op_state, stash_count, setup_commands, common_dir, is_worktree";
 
 #[derive(Serialize, FromRow)]
 pub struct Root {
@@ -140,6 +143,14 @@ pub async fn paths_for_root(pool: &SqlitePool, root_id: i64) -> Result<Vec<(i64,
         .await?)
 }
 
+/// Proyectos cuya carpeta es `path` (comparando rutas reales: /var vs /private/var, symlinks).
+pub async fn ids_for_path(pool: &SqlitePool, path: &str) -> Result<Vec<i64>> {
+    let canon = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| std::path::PathBuf::from(p));
+    let want = canon(path);
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM projects").fetch_all(pool).await?;
+    Ok(rows.into_iter().filter(|(_, p)| p == path || canon(p) == want).map(|(id, _)| id).collect())
+}
+
 pub async fn set_missing(pool: &SqlitePool, id: i64, missing: bool) -> Result<()> {
     sqlx::query("UPDATE projects SET missing = ? WHERE id = ?").bind(missing).bind(id).execute(pool).await?;
     Ok(())
@@ -160,8 +171,8 @@ pub async fn upsert(
     sqlx::query(
         "INSERT INTO projects (root_id, path, name, rel_path, group_name, group_custom, tech, description,
             has_git, branch, dirty_count, last_commit_at, last_commit_msg, modified_at, created_at, updated_at,
-            upstream, ahead, behind, last_fetch_at, op_state, stash_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            upstream, ahead, behind, last_fetch_at, op_state, stash_count, common_dir, is_worktree)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET
             root_id = COALESCE(excluded.root_id, root_id),
             name = excluded.name,
@@ -181,6 +192,8 @@ pub async fn upsert(
             last_fetch_at = excluded.last_fetch_at,
             op_state = excluded.op_state,
             stash_count = excluded.stash_count,
+            common_dir = excluded.common_dir,
+            is_worktree = excluded.is_worktree,
             missing = 0,
             updated_at = excluded.updated_at",
     )
@@ -206,6 +219,8 @@ pub async fn upsert(
     .bind(s.last_fetch_at)
     .bind(&s.op_state)
     .bind(s.stash_count)
+    .bind(&s.common_dir)
+    .bind(s.is_worktree)
     .execute(pool)
     .await?;
     let (id,): (i64,) = sqlx::query_as("SELECT id FROM projects WHERE path = ?").bind(&f.path).fetch_one(pool).await?;
@@ -217,7 +232,8 @@ pub async fn save_git_summary(pool: &SqlitePool, id: i64, s: &Summary) -> Result
     sqlx::query(
         "UPDATE projects SET has_git = ?, branch = ?, dirty_count = ?, last_commit_at = ?,
             last_commit_msg = ?, modified_at = MAX(COALESCE(modified_at, 0), COALESCE(?, 0)), updated_at = ?,
-            upstream = ?, ahead = ?, behind = ?, last_fetch_at = ?, op_state = ?, stash_count = ?
+            upstream = ?, ahead = ?, behind = ?, last_fetch_at = ?, op_state = ?, stash_count = ?,
+            common_dir = ?, is_worktree = ?
          WHERE id = ?",
     )
     .bind(s.has_git)
@@ -233,6 +249,8 @@ pub async fn save_git_summary(pool: &SqlitePool, id: i64, s: &Summary) -> Result
     .bind(s.last_fetch_at)
     .bind(&s.op_state)
     .bind(s.stash_count)
+    .bind(&s.common_dir)
+    .bind(s.is_worktree)
     .bind(id)
     .execute(pool)
     .await?;
@@ -251,6 +269,10 @@ pub async fn update_project(pool: &SqlitePool, id: i64, p: &Value) -> Result<()>
     }
     if let Some(v) = p.get("hidden").and_then(Value::as_bool) {
         sqlx::query("UPDATE projects SET hidden = ? WHERE id = ?").bind(v).bind(id).execute(pool).await?;
+    }
+    if let Some(v) = p.get("setupCommands").and_then(Value::as_str) {
+        let v: String = v.chars().take(4000).collect();
+        sqlx::query("UPDATE projects SET setup_commands = ? WHERE id = ?").bind(v).bind(id).execute(pool).await?;
     }
     if let Some(v) = p.get("notes").and_then(Value::as_str) {
         sqlx::query("UPDATE projects SET notes = ? WHERE id = ?").bind(v).bind(id).execute(pool).await?;
