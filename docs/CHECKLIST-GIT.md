@@ -2,13 +2,13 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **28 / 128**
+Progreso: **45 / 128**
 
 | Fase | Hechos |
 |---|---|
 | 0 Fundamentos | 14 / 14 ✅ |
 | 1 Multiproyecto y remoto | 14 / 14 ✅ |
-| 2 GitTab, staging y commit | 0 / 17 |
+| 2 GitTab, staging y commit | 17 / 17 ✅ |
 | 3 Historial y diff | 0 / 22 |
 | 4 Ramas, stash, worktrees | 0 / 16 |
 | 5 Grafo | 0 / 8 |
@@ -55,23 +55,23 @@ Progreso: **28 / 128**
 
 ## Fase 2 — Rediseño de GitTab, staging y commit
 
-- [ ] 2.1 GitTab en subvistas (Cambios, Historial, Ramas, Stash, Worktrees, PRs)
-- [ ] 2.2 Barra de herramientas fija + layout de dos paneles redimensionable
-- [ ] 2.3 `FileChange` con XY (staged / unstaged separados)
-- [ ] 2.4 `git.stage` / `git.unstage` + listas Staged y Unstaged
-- [ ] 2.5 Commit sobre el índice (mantiene modo «simple» por selección)
-- [ ] 2.6 Amend (con precarga del último mensaje)
-- [ ] 2.7 `--no-verify`, `--signoff`, firma `-S`
-- [ ] 2.8 Co-authored-by + casilla «Co-autor: Claude»
-- [ ] 2.9 Salida de hooks visible + «Reintentar sin hooks»
-- [ ] 2.10 Contador 50/72, mensajes recientes y `commit.template`
-- [ ] 2.11 Prompt de IA para commits editable en Ajustes
-- [ ] 2.12 Ignorar desde la UI (archivo / extensión / carpeta, opción untrack)
-- [ ] 2.13 Ver ignorados y regla que los ignora (`check-ignore -v`)
-- [ ] 2.14 Plantillas `.gitignore` al crear proyecto
-- [ ] 2.15 Salvaguardas binarios / archivos grandes + aviso >50 MB sin LFS
-- [ ] 2.16 Ruta del ejecutable git configurable
-- [ ] 2.17 Atajos de teclado de la pestaña Git
+- [x] 2.1 GitTab en subvistas (Cambios, Historial, Remotos, Actividad; Ramas, Stash, Worktrees y PRs se suman en sus fases)
+- [x] 2.2 Barra de herramientas fija + layout de dos paneles redimensionable
+- [x] 2.3 `FileChange` con XY (staged / unstaged separados)
+- [x] 2.4 `git.stage` / `git.unstage` + listas Staged y Unstaged
+- [x] 2.5 Commit sobre el índice (mantiene modo «simple» por selección)
+- [x] 2.6 Amend (con precarga del último mensaje)
+- [x] 2.7 `--no-verify`, `--signoff`, firma `-S`
+- [x] 2.8 Co-authored-by + casilla «Co-autor: Claude»
+- [x] 2.9 Salida de hooks visible + «Reintentar sin hooks»
+- [x] 2.10 Contador 50/72, mensajes recientes y `commit.template`
+- [x] 2.11 Prompt de IA para commits editable en Ajustes
+- [x] 2.12 Ignorar desde la UI (archivo / extensión / carpeta, opción untrack)
+- [x] 2.13 Ver ignorados y regla que los ignora (`check-ignore -v`)
+- [x] 2.14 Plantillas `.gitignore` al crear proyecto
+- [x] 2.15 Salvaguardas binarios / archivos grandes + aviso >50 MB sin LFS
+- [x] 2.16 Ruta del ejecutable git configurable
+- [x] 2.17 Atajos de teclado de la pestaña Git (S/U, ↑↓, ⌘↩, ⌘⇧↩, ⌘L, ⌘⇧L; ⌘B queda para la barra lateral)
 
 ## Fase 3 — Historial, diff y deshacer básico
 

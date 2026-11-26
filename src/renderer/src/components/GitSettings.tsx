@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import type { GitPrefs, PullMode } from '@shared/types'
+import { errText, rpc } from '../lib/api'
+import { useStore } from '../lib/store'
 import { PULL_LABEL, useGitPrefs, useSetGitPrefs } from '../lib/git'
-import { useCatalog } from '../lib/queries'
+import { useAppInfo, useCatalog } from '../lib/queries'
 import { Button, SectionLabel } from './ui'
 
 const select = 'rounded-lg border border-line-strong bg-card px-2 py-1 text-[12.5px] outline-none'
@@ -15,6 +18,22 @@ export default function GitSettings() {
   const [group, setGroup] = useState('')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const toast = useStore((s) => s.toast)
+  const qc = useQueryClient()
+  const defPrompt = useQuery({ queryKey: ['ai.defaultCommitPrompt'], queryFn: () => rpc<string>('ai.defaultCommitPrompt'), staleTime: Infinity })
+  const [gitPath, setGitPath] = useState('')
+  const [prompt, setPrompt] = useState('')
+  // Los borradores se cargan una vez y solo se actualizan si cambia ESE valor guardado:
+  // guardar otra preferencia no debe pisar lo que el usuario está escribiendo.
+  const savedPath = prefs.data?.gitPath
+  const savedPrompt = prefs.data?.commitPrompt
+  useEffect(() => {
+    if (savedPath != null) setGitPath(savedPath)
+  }, [savedPath])
+  useEffect(() => {
+    if (savedPrompt != null) setPrompt(savedPrompt)
+  }, [savedPrompt])
+  const info = useAppInfo()
   const p = prefs.data
   if (!p) return null
   const put = (patch: Partial<GitPrefs>): void => save.mutate({ ...p, ...patch })
@@ -75,6 +94,68 @@ export default function GitSettings() {
         <p className="mt-2 mb-0 text-[12.5px] leading-relaxed text-sub">
           El fetch automático solo actualiza las referencias remotas: no toca tus archivos ni tus ramas. Los proyectos cuyo
           remoto no responde (por ejemplo, sin VPN) quedan en la Actividad con error.
+        </p>
+      </section>
+
+      <section>
+        <SectionLabel>Ejecutable de git</SectionLabel>
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const v = gitPath.trim()
+            if (!v) return put({ gitPath: '' })
+            void rpc<string>('git.probe', { path: v })
+              .then((ver) => {
+                // Las preferencias actuales, no las del render en que se pulsó Guardar.
+                const now = qc.getQueryData<GitPrefs>(['git.prefs']) ?? p
+                save.mutate({ ...now, gitPath: v })
+                void qc.invalidateQueries({ queryKey: ['app.info'] })
+                toast(`Usando ${ver}`)
+              })
+              .catch((err) => toast(errText(err), 'error'))
+          }}
+        >
+          <input
+            aria-label="Ruta del ejecutable de git"
+            value={gitPath}
+            onChange={(e) => setGitPath(e.target.value)}
+            placeholder="Vacío = el git del PATH (p. ej. /opt/homebrew/bin/git)"
+            className={`${input} min-w-0 flex-1 font-mono`}
+          />
+          <Button size="sm" type="submit" disabled={gitPath.trim() === p.gitPath}>
+            Guardar
+          </Button>
+        </form>
+        {info.data?.gitPathError && <p className="mt-2 mb-0 text-[12.5px] text-danger">{info.data.gitPathError}</p>}
+      </section>
+
+      <section>
+        <SectionLabel
+          right={
+            prompt !== p.commitPrompt ? (
+              <Button size="sm" onClick={() => put({ commitPrompt: prompt })}>
+                Guardar
+              </Button>
+            ) : p.commitPrompt ? (
+              <Button size="sm" onClick={() => put({ commitPrompt: '' })}>
+                Volver al de Kerbero
+              </Button>
+            ) : null
+          }
+        >
+          Instrucciones para mensajes de commit con IA
+        </SectionLabel>
+        <textarea
+          aria-label="Instrucciones para la IA"
+          rows={5}
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder={defPrompt.data ?? ''}
+          className="w-full resize-y rounded-[10px] border border-line-strong bg-card px-3 py-2 text-[12.5px] leading-relaxed outline-none placeholder:text-muted focus:border-focus"
+        />
+        <p className="mt-2 mb-0 text-[12.5px] leading-relaxed text-sub">
+          Vacío usa las instrucciones de Kerbero (Conventional Commits en español). El diff se agrega después.
         </p>
       </section>
 

@@ -2,6 +2,8 @@
 
 pub mod remote;
 pub mod runner;
+pub mod templates;
+pub mod work;
 
 use anyhow::{anyhow, bail, Result};
 use runner::Kind;
@@ -36,6 +38,44 @@ pub struct FileChange {
     pub kind: String,
     pub add: Option<i64>,
     pub del: Option<i64>,
+    /// Cambio preparado en el índice (M/A/D/R/U), si lo hay.
+    pub staged: Option<String>,
+    /// Cambio en el árbol de trabajo sin preparar (M/D/?/U), si lo hay.
+    pub unstaged: Option<String>,
+    /// git lo trata como binario (numstat sin líneas).
+    pub binary: bool,
+    /// Tamaño en bytes del archivo en disco, solo si es grande (≥ 1 MB).
+    pub size: Option<u64>,
+    /// El archivo pasa por Git LFS (atributo filter=lfs).
+    pub lfs: bool,
+}
+
+/// Archivos a partir de este tamaño no se muestran como texto en el diff.
+pub const BIG_FILE: u64 = 1024 * 1024;
+/// A partir de aquí se avisa antes de commitear si no va por LFS (GitHub rechaza > 100 MB).
+pub const HUGE_FILE: u64 = 50 * 1024 * 1024;
+
+/// Letra de un lado del par XY de porcelain v2 → tipo de cambio.
+fn side(c: char) -> Option<String> {
+    match c {
+        'M' | 'T' => Some("M".into()),
+        'A' => Some("A".into()),
+        'D' => Some("D".into()),
+        'R' | 'C' => Some("R".into()),
+        'U' => Some("U".into()),
+        _ => None,
+    }
+}
+
+fn change(path: &str, orig: Option<String>, kind: String, xy: &str) -> FileChange {
+    let mut c = xy.chars();
+    let (x, y) = (c.next().unwrap_or('.'), c.next().unwrap_or('.'));
+    let (staged, unstaged) = match kind.as_str() {
+        "U" => (Some("U".into()), Some("U".into())),
+        "?" => (None, Some("?".into())),
+        _ => (side(x), side(y)),
+    };
+    FileChange { path: path.into(), orig_path: orig, kind, add: None, del: None, staged, unstaged, binary: false, size: None, lfs: false }
 }
 
 #[derive(Serialize, Default)]
@@ -87,7 +127,7 @@ async fn net(path: &str, args: &[&str]) -> Result<String> {
 }
 
 pub async fn version() -> Option<String> {
-    let out = tokio::process::Command::new("git").arg("--version").output().await.ok()?;
+    let out = tokio::process::Command::new(runner::git_program()).arg("--version").output().await.ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -186,26 +226,18 @@ pub async fn status(path: &str) -> Result<Status> {
         let change = match tag {
             "1" => {
                 let f: Vec<&str> = rest[1..].splitn(8, ' ').collect();
-                (f.len() == 8).then(|| FileChange {
-                    path: f[7].into(), orig_path: None, kind: kind_of(f[0]), add: None, del: None,
-                })
+                (f.len() == 8).then(|| change(f[7], None, kind_of(f[0]), f[0]))
             }
             "2" => {
                 let f: Vec<&str> = rest[1..].splitn(9, ' ').collect();
                 let orig = it.next().map(str::to_string);
-                (f.len() == 9).then(|| FileChange {
-                    path: f[8].into(), orig_path: orig, kind: "R".into(), add: None, del: None,
-                })
+                (f.len() == 9).then(|| change(f[8], orig, "R".into(), f[0]))
             }
             "u" => {
                 let f: Vec<&str> = rest[1..].splitn(10, ' ').collect();
-                (f.len() == 10).then(|| FileChange {
-                    path: f[9].into(), orig_path: None, kind: "U".into(), add: None, del: None,
-                })
+                (f.len() == 10).then(|| change(f[9], None, "U".into(), f[0]))
             }
-            "?" => Some(FileChange {
-                path: rest[1..].into(), orig_path: None, kind: "?".into(), add: None, del: None,
-            }),
+            "?" => Some(change(&rest[1..], None, "?".into(), ".?")),
             _ => None,
         };
         st.files.extend(change);
@@ -213,14 +245,15 @@ pub async fn status(path: &str) -> Result<Status> {
 
     if st.has_commits && !st.files.is_empty() {
         if let Ok(ns) = read(path, &["diff", "--numstat", "-z", "HEAD"]).await {
-            let mut stats: HashMap<String, (i64, i64)> = HashMap::new();
+            let mut stats: HashMap<String, (Option<i64>, Option<i64>)> = HashMap::new();
             let mut it = ns.split('\0');
             while let Some(rec) = it.next() {
                 let f: Vec<&str> = rec.splitn(3, '\t').collect();
                 if f.len() < 3 {
                     continue;
                 }
-                let nums = (f[0].parse().unwrap_or(0), f[1].parse().unwrap_or(0));
+                // Binario: numstat escribe "-" en lugar de líneas.
+                let nums = (f[0].parse().ok(), f[1].parse().ok());
                 let name = if f[2].is_empty() {
                     it.next();
                     it.next().unwrap_or("").to_string()
@@ -231,8 +264,33 @@ pub async fn status(path: &str) -> Result<Status> {
             }
             for fc in &mut st.files {
                 if let Some((a, d)) = stats.get(&fc.path) {
-                    fc.add = Some(*a);
-                    fc.del = Some(*d);
+                    fc.binary = a.is_none() && d.is_none();
+                    fc.add = Some(a.unwrap_or(0));
+                    fc.del = Some(d.unwrap_or(0));
+                }
+            }
+        }
+    }
+
+    // Tamaños y LFS: solo se mira el disco de lo que cambió, y LFS solo para los enormes.
+    let root = Path::new(path);
+    for fc in &mut st.files {
+        if let Ok(m) = std::fs::metadata(root.join(&fc.path)) {
+            if m.is_file() && m.len() >= BIG_FILE {
+                fc.size = Some(m.len());
+            }
+        }
+    }
+    let huge: Vec<String> = st.files.iter().filter(|f| f.size.is_some_and(|s| s >= HUGE_FILE)).map(|f| f.path.clone()).collect();
+    if !huge.is_empty() {
+        if let Ok(out) = read(path, &with_paths(&["check-attr", "-z", "filter", "--"], &huge)).await {
+            // path\0filter\0valor\0…
+            let parts: Vec<&str> = out.split('\0').collect();
+            for c in parts.chunks(3) {
+                if c.len() == 3 && c[2] == "lfs" {
+                    if let Some(fc) = st.files.iter_mut().find(|f| f.path == c[0]) {
+                        fc.lfs = true;
+                    }
                 }
             }
         }
@@ -298,25 +356,68 @@ pub async fn log(path: &str, limit: i64) -> Result<Vec<Commit>> {
         .collect())
 }
 
-/// Diff de los archivos indicados contra HEAD (o todo si la lista está vacía), truncado.
-pub async fn diff(path: &str, files: &[String], max: usize) -> Result<String> {
+/// Qué se compara en un diff de cambios locales.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiffMode {
+    /// Árbol de trabajo + índice contra HEAD (todo lo pendiente).
+    Head,
+    /// Solo lo preparado (índice contra HEAD).
+    Staged,
+    /// Solo lo no preparado (árbol de trabajo contra índice), más los archivos nuevos.
+    Worktree,
+}
+
+impl DiffMode {
+    pub fn parse(s: Option<&str>) -> Result<Self> {
+        Ok(match s.unwrap_or("head") {
+            "head" => DiffMode::Head,
+            "staged" => DiffMode::Staged,
+            "worktree" => DiffMode::Worktree,
+            other => bail!("modo de diff desconocido: {other}"),
+        })
+    }
+}
+
+/// ¿Parece binario? (un byte nulo en los primeros 8 KB, como hace git).
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8000).any(|&b| b == 0)
+}
+
+/// Diff de los archivos indicados (o de todo si la lista está vacía), truncado a `max`.
+/// Los archivos nuevos grandes o binarios no se vuelcan como texto.
+pub async fn diff(path: &str, files: &[String], max: usize, mode: DiffMode) -> Result<String> {
     let st = status(path).await?;
     let wanted = |p: &str| files.is_empty() || files.iter().any(|f| f == p);
     let mut out = String::new();
-    if st.has_commits {
-        let mut args: Vec<&str> = vec!["diff", "HEAD", "--"];
-        if files.is_empty() {
-            args.push(".");
-        } else {
-            args.extend(files.iter().map(String::as_str));
-        }
-        out = read(path, &args).await.unwrap_or_default();
+    let mut args: Vec<&str> = match mode {
+        DiffMode::Head if st.has_commits => vec!["diff", "HEAD"],
+        DiffMode::Head => vec!["diff", "--cached"],
+        DiffMode::Staged => vec!["diff", "--cached"],
+        DiffMode::Worktree => vec!["diff"],
+    };
+    args.push("--");
+    let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
+    if files.is_empty() {
+        args.push(".".into());
+    } else {
+        args.extend(files.iter().map(|f| format!(":(literal){f}")));
     }
-    for f in st.files.iter().filter(|f| (f.kind == "?" || !st.has_commits) && wanted(&f.path)) {
-        out.push_str(&format!("\nArchivo nuevo: {}\n", f.path));
-        if let Ok(text) = tokio::fs::read_to_string(std::path::Path::new(path).join(&f.path)).await {
-            out.extend(text.chars().take(4000));
-            out.push('\n');
+    out.push_str(&runner::exec(Some(path), &args, Kind::Read).await.map(|o| o.stdout).unwrap_or_default());
+    if mode != DiffMode::Staged {
+        for f in st.files.iter().filter(|f| f.kind == "?" && wanted(&f.path)) {
+            out.push_str(&format!("\nArchivo nuevo: {}\n", f.path));
+            if f.size.is_some() {
+                out.push_str(&format!("(archivo grande, {} KB: no se muestra)\n", f.size.unwrap_or(0) / 1024));
+                continue;
+            }
+            if let Ok(bytes) = tokio::fs::read(Path::new(path).join(&f.path)).await {
+                if looks_binary(&bytes) {
+                    out.push_str("(archivo binario)\n");
+                    continue;
+                }
+                out.extend(String::from_utf8_lossy(&bytes).chars().take(4000));
+                out.push('\n');
+            }
         }
     }
     if out.len() > max {
@@ -330,8 +431,34 @@ pub async fn diff(path: &str, files: &[String], max: usize) -> Result<String> {
     Ok(out)
 }
 
-fn with_paths<'a>(head: &[&'a str], files: &'a [String]) -> Vec<&'a str> {
+/// Diff de lo que quedaría en un amend: índice contra el padre del último commit.
+pub async fn read_diff_amend(path: &str) -> Result<String> {
+    let parent = if read(path, &["rev-parse", "-q", "--verify", "HEAD~1"]).await.is_ok() {
+        "HEAD~1".to_string()
+    } else {
+        // Primer commit: contra el árbol vacío del formato de objetos del repo (sha1 o sha256).
+        read(path, &["hash-object", "-t", "tree", "/dev/null"]).await?.trim().to_string()
+    };
+    let mut d = read(path, &["diff", "--cached", &parent]).await?;
+    if d.len() > 60_000 {
+        let mut cut = 60_000;
+        while !d.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        d.truncate(cut);
+    }
+    Ok(d)
+}
+
+pub(crate) fn with_paths<'a>(head: &[&'a str], files: &'a [String]) -> Vec<&'a str> {
     head.iter().copied().chain(files.iter().map(String::as_str)).collect()
+}
+
+/// Como `with_paths`, pero cada ruta va como pathspec literal (`:(literal)ruta`): un archivo
+/// llamado `*`, `[ab].txt` o `:!x` no se expande a otros (restore/clean borrarían de más).
+/// Solo para comandos que reciben pathspecs (add, restore, clean, rm, diff, commit).
+pub(crate) fn with_literal(head: &[&str], files: &[String]) -> Vec<String> {
+    head.iter().map(|s| s.to_string()).chain(files.iter().map(|f| format!(":(literal){f}"))).collect()
 }
 
 pub async fn commit(path: &str, files: &[String], message: &str, push_after: bool) -> Result<String> {
@@ -342,8 +469,8 @@ pub async fn commit(path: &str, files: &[String], message: &str, push_after: boo
         bail!("selecciona al menos un archivo");
     }
     let _g = lock(path).await;
-    write(path, &with_paths(&["add", "-A", "--"], files)).await?;
-    let mut out = write(path, &with_paths(&["commit", "-m", message, "--"], files)).await?;
+    write(path, &with_literal(&["add", "-A", "--"], files)).await?;
+    let mut out = write(path, &with_literal(&["commit", "-m", message, "--"], files)).await?;
     if push_after {
         out.push_str(&push_locked(path).await?);
     }
@@ -586,14 +713,14 @@ pub async fn discard(path: &str, files: &[String]) -> Result<()> {
         }
     }
     if !added.is_empty() {
-        write(path, &with_paths(&["rm", "-f", "-q", "--cached", "--"], &added)).await?;
+        write(path, &with_literal(&["rm", "-f", "-q", "--cached", "--"], &added)).await?;
         untracked.extend(added);
     }
     if !tracked.is_empty() {
-        write(path, &with_paths(&["restore", "--source=HEAD", "--staged", "--worktree", "--"], &tracked)).await?;
+        write(path, &with_literal(&["restore", "--source=HEAD", "--staged", "--worktree", "--"], &tracked)).await?;
     }
     if !untracked.is_empty() {
-        write(path, &with_paths(&["clean", "-f", "-q", "--"], &untracked)).await?;
+        write(path, &with_literal(&["clean", "-f", "-q", "--"], &untracked)).await?;
     }
     Ok(())
 }
@@ -935,6 +1062,206 @@ mod tests {
         for x in [&d, &bin, &bare] {
             let _ = std::fs::remove_dir_all(x);
         }
+    }
+
+    #[tokio::test]
+    async fn index_model_stage_unstage_and_commit_options() {
+        let d = repo("index");
+        let p = d.to_str().unwrap();
+        std::fs::write(d.join("a.txt"), "uno\n").unwrap();
+        std::fs::write(d.join("b.txt"), "nuevo\n").unwrap();
+        work::stage(p, &["a.txt".into()]).await.unwrap();
+        std::fs::write(d.join("a.txt"), "uno y dos\n").unwrap();
+        let st = status(p).await.unwrap();
+        let a = st.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert_eq!((a.staged.as_deref(), a.unstaged.as_deref()), (Some("M"), Some("M")));
+        let b = st.files.iter().find(|f| f.path == "b.txt").unwrap();
+        assert_eq!((b.staged.as_deref(), b.unstaged.as_deref()), (None, Some("?")));
+        // Diff por modo: lo preparado no incluye "dos"; lo no preparado sí, más el archivo nuevo.
+        let staged = diff(p, &[], 100_000, DiffMode::Staged).await.unwrap();
+        assert!(staged.contains("+uno") && !staged.contains("dos") && !staged.contains("b.txt"));
+        let wt = diff(p, &[], 100_000, DiffMode::Worktree).await.unwrap();
+        assert!(wt.contains("dos") && wt.contains("Archivo nuevo: b.txt"));
+        // Commit solo del índice, con trailer y signoff.
+        let opts = work::CommitOpts {
+            signoff: true,
+            trailers: vec!["Co-authored-by: Claude <noreply@anthropic.com>".into()],
+            ..Default::default()
+        };
+        work::commit(p, "feat: a", &opts).await.unwrap();
+        let body = work::last_message(p).await.unwrap();
+        assert!(body.contains("Signed-off-by:") && body.contains("Co-authored-by: Claude"), "{body}");
+        let st = status(p).await.unwrap();
+        assert_eq!(st.files.len(), 2, "lo no preparado sigue pendiente");
+        // Amend sin mensaje: conserva el mensaje y suma lo preparado.
+        work::stage(p, &["b.txt".into()]).await.unwrap();
+        work::commit(p, "", &work::CommitOpts { amend: true, ..Default::default() }).await.unwrap();
+        assert!(work::last_message(p).await.unwrap().starts_with("feat: a"));
+        assert_eq!(status(p).await.unwrap().files.len(), 1);
+        // Descartar lo no preparado conserva lo preparado.
+        std::fs::write(d.join("a.txt"), "preparado\n").unwrap();
+        work::stage(p, &["a.txt".into()]).await.unwrap();
+        std::fs::write(d.join("a.txt"), "encima\n").unwrap();
+        work::discard_worktree(p, &["a.txt".into()]).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "preparado\n");
+        assert_eq!(status(p).await.unwrap().files[0].unstaged, None);
+        // Unstage.
+        work::stage(p, &["a.txt".into()]).await.unwrap();
+        work::unstage(p, &["a.txt".into()]).await.unwrap();
+        assert_eq!(status(p).await.unwrap().files[0].staged, None);
+        // Modo simple: todo.
+        work::commit(p, "chore: todo", &work::CommitOpts { all: true, ..Default::default() }).await.unwrap();
+        assert!(status(p).await.unwrap().files.is_empty());
+        assert!(work::commit(p, "x", &work::CommitOpts { trailers: vec!["mal\nX: y".into()], ..Default::default() }).await.is_err());
+        assert_eq!(work::recent_messages(p).await[0], "chore: todo");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn hooks_template_and_no_verify() {
+        let d = repo("hooks");
+        let p = d.to_str().unwrap();
+        // Hooks al estilo husky: core.hooksPath.
+        std::fs::create_dir_all(d.join(".husky")).unwrap();
+        let hook = d.join(".husky/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'lint: 2 errores' >&2\necho 'detalle en stdout'\nexit 1\n").unwrap();
+        StdCommand::new("chmod").arg("+x").arg(&hook).output().unwrap();
+        sh(&d, &["config", "core.hooksPath", ".husky"]);
+        assert_eq!(work::hooks(p).await, ["pre-commit"]);
+        std::fs::write(d.join("a.txt"), "x\n").unwrap();
+        let err = work::commit(p, "m", &work::CommitOpts { all: true, ..Default::default() }).await.unwrap_err().to_string();
+        assert!(err.contains("lint: 2 errores") && err.contains("detalle en stdout"), "{err}");
+        work::commit(p, "m", &work::CommitOpts { all: true, no_verify: true, ..Default::default() }).await.unwrap();
+        // Plantilla con comentarios.
+        std::fs::write(d.join(".gitmessage"), "# comentario\ntipo(ámbito): \n\nPor qué:\n").unwrap();
+        sh(&d, &["config", "commit.template", ".gitmessage"]);
+        assert_eq!(work::commit_template(p).await.as_deref(), Some("tipo(ámbito): \n\nPor qué:"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn ignore_untrack_and_list_ignored() {
+        let d = repo("ignore");
+        let p = d.to_str().unwrap();
+        std::fs::write(d.join("debug.log"), "x\n").unwrap();
+        sh(&d, &["add", "debug.log"]);
+        sh(&d, &["commit", "-qm", "log"]);
+        std::fs::create_dir_all(d.join("build")).unwrap();
+        std::fs::write(d.join("build/out.bin"), [0u8, 1, 2]).unwrap();
+        work::ignore(p, "*.log", true).await.unwrap();
+        work::ignore(p, "/build/", false).await.unwrap();
+        work::ignore(p, "*.log", false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(".gitignore")).unwrap(), "*.log\n/build/\n");
+        assert!(d.join("debug.log").exists(), "untrack no borra del disco");
+        let st = status(p).await.unwrap();
+        assert!(st.files.iter().any(|f| f.path == "debug.log" && f.staged.as_deref() == Some("D")));
+        let ign = work::ignored(p).await.unwrap();
+        let b = ign.iter().find(|i| i.path == "build/").expect("build ignorada");
+        assert!(b.rule.as_deref().unwrap().ends_with(":2:/build/"), "{:?}", b.rule);
+        assert!(work::ignore(p, "!x", false).await.is_err());
+        assert!(work::ignore(p, "a\nb", false).await.is_err());
+        // Plantillas.
+        templates::write(&d, &["Node".into(), "macOS".into(), "Node".into()]).unwrap();
+        let gi = std::fs::read_to_string(d.join(".gitignore")).unwrap();
+        assert_eq!(gi.matches("# Node").count(), 1);
+        assert!(gi.contains("node_modules/") && gi.contains(".DS_Store"));
+        assert!(templates::write(&d, &["Cobol".into()]).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn big_and_binary_files_are_flagged() {
+        let d = repo("big");
+        let p = d.to_str().unwrap();
+        std::fs::write(d.join("img.bin"), [0u8, 159, 146, 150, 0, 1]).unwrap();
+        sh(&d, &["add", "img.bin"]);
+        sh(&d, &["commit", "-qm", "bin"]);
+        std::fs::write(d.join("img.bin"), [0u8, 1, 2, 3, 0, 9]).unwrap();
+        // Archivo enorme disperso (no ocupa disco) y marcado como LFS por atributo.
+        let f = std::fs::File::create(d.join("video.mov")).unwrap();
+        f.set_len(HUGE_FILE + 10).unwrap();
+        std::fs::write(d.join(".gitattributes"), "*.mov filter=lfs diff=lfs merge=lfs -text\n").unwrap();
+        let st = status(p).await.unwrap();
+        assert!(st.files.iter().find(|f| f.path == "img.bin").unwrap().binary);
+        let v = st.files.iter().find(|f| f.path == "video.mov").unwrap();
+        assert!(v.size.unwrap() >= HUGE_FILE && v.lfs);
+        let wt = diff(p, &["video.mov".into()], 100_000, DiffMode::Worktree).await.unwrap();
+        assert!(wt.contains("archivo grande"), "{wt}");
+        // Ejecutable de git configurable.
+        assert!(runner::probe_git("/bin/ls").await.is_err());
+        assert!(runner::probe_git("git").await.is_err());
+        let real = String::from_utf8(StdCommand::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+        assert!(runner::probe_git(real.trim()).await.unwrap().starts_with("git version"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn paths_are_literal_never_patterns() {
+        let d = repo("literal");
+        let p = d.to_str().unwrap();
+        for f in ["[ab].txt", "a.txt", "*"] {
+            std::fs::write(d.join(f), "v1\n").unwrap();
+        }
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "base"]);
+        for f in ["[ab].txt", "a.txt", "*"] {
+            std::fs::write(d.join(f), "v2\n").unwrap();
+        }
+        std::fs::write(d.join(":!keep.log"), "x\n").unwrap();
+        std::fs::write(d.join("keep.log"), "x\n").unwrap();
+        std::fs::write(d.join("other.txt"), "x\n").unwrap();
+        work::discard_worktree(p, &["[ab].txt".into(), ":!keep.log".into(), "*".into()]).await.unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "v2\n", "a.txt no debía descartarse");
+        assert!(d.join("other.txt").exists() && d.join("keep.log").exists(), "clean borró de más");
+        assert!(!d.join(":!keep.log").exists());
+        work::stage(p, &["*".into()]).await.unwrap();
+        let st = status(p).await.unwrap();
+        assert!(st.files.iter().all(|f| f.staged.is_none()), "nada debía quedar preparado: * ya estaba descartado");
+        // Ignorar con untrack: solo lo que coincide con el patrón (escapado) y nunca globs sueltos.
+        work::ignore(p, "/\\[ab\\].txt", true).await.unwrap();
+        let st = status(p).await.unwrap();
+        assert!(st.files.iter().any(|f| f.path == "[ab].txt" && f.staged.as_deref() == Some("D")));
+        assert!(!st.files.iter().any(|f| f.path == "a.txt" && f.staged.as_deref() == Some("D")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn guards_for_conflicts_symlinks_and_fresh_repos() {
+        // .gitignore como symlink: no se escribe fuera.
+        let d = repo("guards");
+        let p = d.to_str().unwrap();
+        let outside = std::env::temp_dir().join(format!("kerbero-test-outside-{}", std::process::id()));
+        std::fs::write(&outside, "original\n").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join(".gitignore")).unwrap();
+        assert!(work::ignore(p, "x", false).await.is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "original\n");
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_file(d.join(".gitignore"));
+        // Conflicto: no se deja quitar de preparados ni commitear todo.
+        sh(&d, &["switch", "-qc", "otra"]);
+        std::fs::write(d.join("a.txt"), "otra\n").unwrap();
+        sh(&d, &["commit", "-qam", "otra"]);
+        sh(&d, &["switch", "-q", "main"]);
+        std::fs::write(d.join("a.txt"), "main\n").unwrap();
+        sh(&d, &["commit", "-qam", "main"]);
+        sh(&d, &["merge", "otra"]);
+        assert!(work::unstage(p, &["a.txt".into()]).await.unwrap_err().to_string().contains("conflicto"));
+        assert!(work::commit(p, "x", &work::CommitOpts { all: true, ..Default::default() }).await.is_err());
+        assert_eq!(status(p).await.unwrap().files[0].kind, "U");
+        let _ = std::fs::remove_dir_all(&d);
+        // Repo sin commits: archivo preparado y luego editado (AM) se puede quitar.
+        let f = std::env::temp_dir().join(format!("kerbero-test-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&f);
+        std::fs::create_dir_all(&f).unwrap();
+        sh(&f, &["init", "-q"]);
+        std::fs::write(f.join("a"), "1\n").unwrap();
+        let fp = f.to_str().unwrap();
+        work::stage(fp, &["a".into()]).await.unwrap();
+        std::fs::write(f.join("a"), "2\n").unwrap();
+        work::unstage(fp, &["a".into()]).await.unwrap();
+        assert_eq!(status(fp).await.unwrap().files[0].unstaged.as_deref(), Some("?"));
+        assert_eq!(std::fs::read_to_string(f.join("a")).unwrap(), "2\n");
+        let _ = std::fs::remove_dir_all(&f);
     }
 
     #[tokio::test]

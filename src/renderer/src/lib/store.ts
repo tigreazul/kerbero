@@ -6,6 +6,7 @@ export type Rail = 'proyectos' | 'cambios' | 'ajustes'
 export type Tab = 'agente' | 'terminal' | 'git' | 'info'
 export type View = 'todos' | 'activo' | 'pausado' | 'archivado' | 'dirty' | 'enviar' | 'traer' | 'sinremoto' | 'operacion'
 export type Sort = 'reciente' | 'nombre'
+export type GitView = 'cambios' | 'historial' | 'remotos' | 'actividad'
 
 export interface TermSession {
   id: string
@@ -45,6 +46,10 @@ interface State {
   theme: Theme
   sidebarCollapsed: boolean
   panelCollapsed: boolean
+  /** Subvista de la pestaña Git. */
+  gitView: GitView
+  /** Ancho (px) del panel de archivos en Git › Cambios. */
+  gitSplit: number
   toasts: Toast[]
   set: (p: Partial<State>) => void
   select: (id: number, tab?: Tab) => void
@@ -75,6 +80,8 @@ export const useStore = create<State>()(
       theme: 'system',
       sidebarCollapsed: false,
       panelCollapsed: false,
+      gitView: 'cambios',
+      gitSplit: 400,
       toasts: [],
       set: (p) => set(p),
       select: (id, tab) => set({ selectedId: id, rail: 'proyectos', ...(tab ? { tab } : {}) }),
@@ -103,7 +110,9 @@ export const useStore = create<State>()(
         agentModel: s.agentModel,
         theme: s.theme,
         sidebarCollapsed: s.sidebarCollapsed,
-        panelCollapsed: s.panelCollapsed
+        panelCollapsed: s.panelCollapsed,
+        gitView: s.gitView,
+        gitSplit: s.gitSplit
       })
     }
   )

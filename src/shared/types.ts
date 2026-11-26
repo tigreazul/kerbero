@@ -44,6 +44,35 @@ export interface FileChange {
   kind: 'M' | 'A' | 'D' | 'R' | '?' | 'U'
   add: number | null
   del: number | null
+  /** Cambio preparado en el índice, si lo hay. */
+  staged: 'M' | 'A' | 'D' | 'R' | 'U' | null
+  /** Cambio sin preparar en el árbol de trabajo, si lo hay. */
+  unstaged: 'M' | 'D' | '?' | 'U' | null
+  binary: boolean
+  /** Bytes en disco, solo si el archivo es grande (≥ 1 MB). */
+  size: number | null
+  lfs: boolean
+}
+
+export interface CommitInfo {
+  lastMessage: string
+  recent: string[]
+  template: string | null
+  hooks: string[]
+}
+
+export interface IgnoredEntry {
+  path: string
+  rule: string | null
+}
+
+export interface CommitOpts {
+  amend?: boolean
+  all?: boolean
+  noVerify?: boolean
+  signoff?: boolean
+  sign?: boolean | null
+  trailers?: string[]
 }
 
 export interface GitStatus {
@@ -145,6 +174,8 @@ export interface AgentMessage {
 export interface AppInfo {
   version: string
   git: string | null
+  /** La ruta de git guardada en Ajustes ya no funciona (se usa la del PATH). */
+  gitPathError?: string | null
   providers: Provider[]
 }
 
@@ -201,6 +232,10 @@ export interface GitPrefs {
   autostash: boolean
   notify: boolean
   identities: Record<string, { name: string; email: string }>
+  /** Ruta del ejecutable de git; vacío = el del PATH. */
+  gitPath: string
+  /** Instrucciones para la IA de mensajes de commit; vacío = las de Kerbero. */
+  commitPrompt: string
 }
 
 export interface BulkItem {

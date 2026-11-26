@@ -63,11 +63,11 @@ export function RunningOps({ repo }: { repo: string }) {
 }
 
 /** Registro de comandos git ejecutados por Kerbero, con su salida completa. */
-export function ActivityPanel({ repo, projectId }: { repo: string; projectId: number }) {
+export function ActivityPanel({ repo, projectId, open: startOpen = false }: { repo: string; projectId: number; open?: boolean }) {
   const items = useGitActivity((s) => s.items)
   const [all, setAll] = useState(false)
   const [open, setOpen] = useState<number | null>(null)
-  const [shown, setShown] = useState(false)
+  const [shown, setShown] = useState(startOpen)
   const list = Object.values(items)
     .filter((a) => all || a.repo === repo)
     .sort((a, b) => b.id - a.id)

@@ -33,6 +33,10 @@ pub struct Prefs {
     pub notify: bool,
     /// Identidad esperada por grupo (nombre del grupo → autor).
     pub identities: HashMap<String, GroupIdentity>,
+    /// Ruta del ejecutable de git; vacío = el del PATH.
+    pub git_path: String,
+    /// Instrucciones para generar mensajes de commit con IA; vacío = las de Kerbero.
+    pub commit_prompt: String,
 }
 
 impl Default for Prefs {
@@ -46,6 +50,8 @@ impl Default for Prefs {
             autostash: true,
             notify: true,
             identities: HashMap::new(),
+            git_path: String::new(),
+            commit_prompt: String::new(),
         }
     }
 }
@@ -70,6 +76,12 @@ pub async fn set_prefs(ctx: &Ctx, v: &Value) -> Result<Prefs> {
         p.pull_mode = "ff-only".into();
     }
     p.identities.retain(|_, i| !i.name.trim().is_empty() && i.email.contains('@'));
+    p.git_path = p.git_path.trim().to_string();
+    if !p.git_path.is_empty() {
+        git::runner::probe_git(&p.git_path).await?;
+    }
+    p.commit_prompt = p.commit_prompt.trim().chars().take(4000).collect();
+    git::runner::set_git_bin(&p.git_path);
     db::set_setting(&ctx.pool, PREFS_KEY, &serde_json::to_value(&p)?).await?;
     Ok(p)
 }

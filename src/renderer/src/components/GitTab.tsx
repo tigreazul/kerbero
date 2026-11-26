@@ -1,15 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
-import type { Commit, FileChange, GitStatus, Project } from '@shared/types'
+import { useEffect, useRef, useState } from 'react'
+import type { Commit, GitStatus, Project } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
 import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
 import { runInTerminal } from '../lib/terminals'
-import { usePatchProject, useProvider } from '../lib/queries'
-import { useStore } from '../lib/store'
+import { usePatchProject } from '../lib/queries'
+import { type GitView, useStore } from '../lib/store'
 import { ActivityPanel, RunningOps } from './GitActivity'
-import { GitIdentityLine, GitRemotes } from './GitRemotes'
+import { DiffPane, type Picked, StagingLists } from './GitChanges'
+import GitCommitBox from './GitCommitBox'
+import { GitRemotes } from './GitRemotes'
 import GitToolbar from './GitToolbar'
-import { Button, SectionLabel } from './ui'
+import { Button, Segmented } from './ui'
 
 /** Último comando git del repo que terminó con error (para saber en qué paso falló). */
 function lastFailed(repo: string): string | null {
@@ -19,37 +21,52 @@ function lastFailed(repo: string): string | null {
   return items[0]?.command ?? null
 }
 
-const KIND_LABEL: Record<FileChange['kind'], string> = {
-  M: 'modificado', A: 'agregado', D: 'eliminado', R: 'renombrado', '?': 'nuevo', U: 'conflicto'
+function History({ p }: { p: Project }) {
+  const log = useQuery({
+    queryKey: ['git', p.id, 'log'],
+    queryFn: () => rpc<Commit[]>('git.log', { projectId: p.id, limit: 100 })
+  })
+  return (
+    <div className="overflow-hidden rounded-xl border border-line">
+      {(log.data ?? []).map((c) => (
+        <div key={c.hash} className="flex items-center gap-3 border-b border-line-soft px-[13px] py-2.5 last:border-b-0">
+          <span className="selectable flex-none font-mono text-[11.5px] text-muted">{c.short}</span>
+          <span className="selectable min-w-0 flex-1 truncate font-mono text-[13px]" title={c.subject}>
+            {c.subject}
+          </span>
+          <span className="flex-none text-[12px] text-muted">{c.author}</span>
+          <span className="w-20 flex-none text-right text-[12px] text-muted">{fmtAgo(c.at)}</span>
+        </div>
+      ))}
+      {log.data?.length === 0 && <div className="px-[13px] py-2.5 text-[12.5px] text-muted">Sin commits todavía</div>}
+    </div>
+  )
 }
 
-function DiffView({ projectId, file }: { projectId: number; file: string }) {
-  const diff = useQuery({
-    queryKey: ['git', projectId, 'diff', file],
-    queryFn: () => rpc<string>('git.diff', { projectId, files: [file] })
-  })
-  const lines = (diff.data ?? '').split('\n')
+/** Separador arrastrable entre la lista de archivos y el diff. */
+function Splitter({ width, onChange }: { width: number; onChange: (w: number) => void }) {
+  const start = useRef<{ x: number; w: number } | null>(null)
   return (
-    <pre className="m-0 max-h-80 overflow-auto border-b border-line-soft bg-code px-3.5 py-2.5 font-mono text-[11.5px] leading-[1.55]">
-      {diff.isLoading
-        ? 'Cargando…'
-        : lines.map((l, i) => (
-            <div
-              key={i}
-              className={
-                l.startsWith('+') && !l.startsWith('+++')
-                  ? 'text-ok'
-                  : l.startsWith('-') && !l.startsWith('---')
-                    ? 'text-danger'
-                    : l.startsWith('@@')
-                      ? 'text-link'
-                      : 'text-sub'
-              }
-            >
-              {l || ' '}
-            </div>
-          ))}
-    </pre>
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Arrastra para cambiar el ancho"
+      onPointerDown={(e) => {
+        start.current = { x: e.clientX, w: width }
+        e.currentTarget.setPointerCapture(e.pointerId)
+      }}
+      onPointerMove={(e) => {
+        if (start.current) onChange(Math.min(720, Math.max(280, start.current.w + e.clientX - start.current.x)))
+      }}
+      onPointerUp={() => (start.current = null)}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft') onChange(Math.max(280, width - 20))
+        if (e.key === 'ArrowRight') onChange(Math.min(720, width + 20))
+      }}
+      className="w-1 flex-none cursor-col-resize bg-line-soft hover:bg-focus focus-visible:bg-focus"
+    />
   )
 }
 
@@ -57,22 +74,22 @@ export default function GitTab({ project: p }: { project: Project }) {
   const qc = useQueryClient()
   const patch = usePatchProject()
   const toast = useStore((s) => s.toast)
-  const { provider, model } = useProvider()
-  const [off, setOff] = useState<Record<string, boolean>>({})
-  const [message, setMessage] = useState('')
-  const [open, setOpen] = useState<string | null>(null)
+  const view = useStore((s) => s.gitView)
+  const split = useStore((s) => s.gitSplit)
+  const set = useStore((s) => s.set)
+  const [picked, setPicked] = useState<Picked | null>(null)
+  const [committing, setCommitting] = useState(false)
 
   const status = useQuery({
     queryKey: ['git', p.id, 'status'],
     queryFn: () => rpc<GitStatus>('git.status', { projectId: p.id }),
     enabled: p.hasGit
   })
-  const log = useQuery({
-    queryKey: ['git', p.id, 'log'],
-    queryFn: () => rpc<Commit[]>('git.log', { projectId: p.id, limit: 30 }),
-    enabled: p.hasGit
-  })
   const files = status.data?.files ?? []
+  // Sin cambios no hay nada que mostrar en el diff (la lista que lo limpiaba ya no está montada).
+  useEffect(() => {
+    if (status.data && status.data.files.length === 0) setPicked(null)
+  }, [status.data])
 
   // El repo pudo cambiar desde fuera: si el conteo guardado no coincide, se refresca el proyecto.
   const liveCount = status.data?.files.length
@@ -82,9 +99,6 @@ export default function GitTab({ project: p }: { project: Project }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveCount, p.id])
-  const selected = files.filter((f) => !off[f.path])
-  // Un renombrado necesita ambas rutas para quedar completo en el commit.
-  const paths = (list: FileChange[]): string[] => list.flatMap((f) => (f.origPath ? [f.path, f.origPath] : [f.path]))
 
   const run = useMutation({
     mutationFn: ({ method, params }: { method: string; params?: Record<string, unknown>; done: string }) =>
@@ -92,10 +106,6 @@ export default function GitTab({ project: p }: { project: Project }) {
     onSuccess: (r, v) => {
       patch(r.project)
       toast(v.done)
-      if (v.method === 'git.commit') {
-        setMessage('')
-        setOff({})
-      }
     },
     onError: (e, v) => {
       const text = errText(e)
@@ -120,6 +130,19 @@ export default function GitTab({ project: p }: { project: Project }) {
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ['git', p.id] })
   })
+
+  // ⌘L fetch · ⌘⇧L pull, mientras la pestaña Git está abierta.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!p.hasGit || !e.metaKey || e.altKey || e.key.toLowerCase() !== 'l' || run.isPending) return
+      e.preventDefault()
+      if (e.shiftKey) run.mutate({ method: 'git.pull', done: 'Pull completado' })
+      else run.mutate({ method: 'git.fetch', done: 'Fetch completado' })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.id, run.isPending])
 
   const opAction = async (action: 'continue' | 'skip' | 'abort'): Promise<void> => {
     const label = OP_LABEL[status.data?.opState ?? ''] ?? 'La operación'
@@ -157,39 +180,6 @@ export default function GitTab({ project: p }: { project: Project }) {
     if (ok) run.mutate({ method: 'git.removeIndexLock', done: 'index.lock eliminado' })
   }
 
-  const generate = useMutation({
-    mutationFn: () =>
-      rpc<string>('ai.commitMessage', { projectId: p.id, files: paths(selected), provider: provider!.id, model }),
-    onSuccess: setMessage,
-    onError: (e) => toast(errText(e), 'error')
-  })
-
-  const commit = async (push: boolean): Promise<void> => {
-    if (push) {
-      const ok = await window.kerbero.confirm({
-        message: `¿Hacer commit y push de ${selected.length} archivo(s)?`,
-        detail: `Se enviará la rama ${status.data?.branch ?? ''} al remoto.`,
-        confirmLabel: 'Commit y push'
-      })
-      if (!ok) return
-    }
-    run.mutate({
-      method: 'git.commit',
-      params: { files: paths(selected), message, push },
-      done: push ? 'Commit creado y enviado' : 'Commit creado'
-    })
-  }
-
-  const discard = async (): Promise<void> => {
-    const ok = await window.kerbero.confirm({
-      message: `¿Descartar los cambios de ${selected.length} archivo(s)?`,
-      detail: 'Se pierden las modificaciones y se eliminan los archivos nuevos seleccionados. No se puede deshacer.',
-      confirmLabel: 'Descartar',
-      danger: true
-    })
-    if (ok) run.mutate({ method: 'git.discard', params: { files: selected.map((f) => f.path) }, done: 'Cambios descartados' })
-  }
-
   const init = async (): Promise<void> => {
     const ok = await window.kerbero.confirm({
       message: `¿Inicializar un repositorio git en "${p.name}"?`,
@@ -216,25 +206,25 @@ export default function GitTab({ project: p }: { project: Project }) {
   }
 
   const st = status.data
-  const busy = run.isPending
+  const busy = run.isPending || committing
   const op = st?.opState ?? null
   const conflicts = files.filter((f) => f.kind === 'U').length
   // El motor solo informa la edad si el lock parece huérfano (viejo y sin git vivo en el repo).
   const staleLock = st?.indexLockAge != null
+  const runGit = (method: string, params: Record<string, unknown> | undefined, done: string): void => run.mutate({ method, params, done })
+
+  const views: { value: GitView; label: string }[] = [
+    { value: 'cambios', label: files.length ? `Cambios · ${files.length}` : 'Cambios' },
+    { value: 'historial', label: 'Historial' },
+    { value: 'remotos', label: 'Remotos' },
+    { value: 'actividad', label: 'Actividad' }
+  ]
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-[22px] py-6">
-      <div className="mx-auto flex max-w-[860px] flex-col gap-6">
-        <GitToolbar
-          p={p}
-          st={st}
-          dirty={files.length}
-          busy={busy}
-          run={(method, params, done) => run.mutate({ method, params, done })}
-        />
-
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-none flex-col gap-3 px-[22px] pt-4 pb-3">
+        <GitToolbar p={p} st={st} dirty={files.length} busy={busy} run={runGit} />
         <RunningOps repo={p.path} />
-
         {op && (
           <div role="alert" className="flex flex-col gap-2.5 rounded-xl border border-warn px-3.5 py-3">
             <div className="text-[13px] font-semibold text-warn-ink">
@@ -290,132 +280,47 @@ export default function GitTab({ project: p }: { project: Project }) {
             </Button>
           </div>
         )}
-
         {status.isError && (
           <div className="selectable rounded-xl border border-danger-line bg-danger-bg px-3.5 py-3 text-[12.5px] text-danger">
             {errText(status.error)}
           </div>
         )}
+        <div className="flex items-center gap-3">
+          <Segmented value={view} onChange={(v) => set({ gitView: v })} options={views} className="flex-none" />
+          <span className="flex-1" />
+          <span className="text-[11.5px] text-muted" title="S prepara · U quita · ↑↓ navega · ⌘↩ commit · ⌘⇧↩ preparar todo y commit · ⌘L fetch · ⌘⇧L pull">
+            Atajos: S/U, ⌘↩, ⌘L
+          </span>
+        </div>
+      </div>
 
-        {files.length > 0 ? (
-          <div className="flex flex-col gap-4">
-            <div>
-              <div className="mb-2 text-[12.5px] font-medium text-warn-ink">
-                {files.length} archivos modificados · {selected.length} seleccionados
-              </div>
-              <div className="overflow-hidden rounded-xl border border-line">
-                {files.map((f) => (
-                  <div key={f.path}>
-                    <div className="flex items-center gap-2.5 border-b border-line-soft px-[13px] py-[9px] last:border-b-0">
-                      <input
-                        type="checkbox"
-                        aria-label={`Incluir ${f.path}`}
-                        checked={!off[f.path]}
-                        onChange={() => setOff({ ...off, [f.path]: !off[f.path] })}
-                        className="flex-none accent-ink"
-                      />
-                      <span
-                        title={KIND_LABEL[f.kind]}
-                        className={`w-3.5 flex-none font-mono text-[12px] font-semibold ${
-                          f.kind === 'A' || f.kind === '?' ? 'text-ok' : f.kind === 'D' || f.kind === 'U' ? 'text-danger' : 'text-warn-ink'
-                        }`}
-                      >
-                        {f.kind === '?' ? 'N' : f.kind}
-                      </span>
-                      <button
-                        type="button"
-                        aria-expanded={open === f.path}
-                        onClick={() => setOpen(open === f.path ? null : f.path)}
-                        className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-mono text-[12.5px] hover:underline"
-                      >
-                        {f.origPath ? `${f.origPath} → ${f.path}` : f.path}
-                      </button>
-                      {f.add != null && <span className="flex-none font-mono text-[11.5px] font-medium text-ok">+{f.add}</span>}
-                      {f.del != null && <span className="flex-none font-mono text-[11.5px] font-medium text-danger">−{f.del}</span>}
-                    </div>
-                    {open === f.path && <DiffView projectId={p.id} file={f.path} />}
-                  </div>
-                ))}
-              </div>
+      {view === 'cambios' ? (
+        <div className="flex min-h-0 flex-1 border-t border-line">
+          <div className="flex min-h-0 flex-none flex-col" style={{ width: split }}>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {files.length === 0 && st ? (
+                <div className="m-3 flex items-center gap-2 rounded-xl border border-ok-line bg-ok-bg px-3.5 py-3 text-[13px] font-medium text-ok">
+                  <span aria-hidden className="size-[7px] rounded-full bg-ok" />
+                  Árbol de trabajo limpio
+                </div>
+              ) : (
+                <StagingLists p={p} files={files} picked={picked} setPicked={setPicked} run={runGit} busy={busy} />
+              )}
             </div>
-            <div>
-              <SectionLabel
-                right={
-                  <Button
-                    size="sm"
-                    disabled={!provider || generate.isPending || selected.length === 0}
-                    title={provider ? undefined : 'No se detectó ninguna CLI de IA (claude, codex, ollama)'}
-                    onClick={() => generate.mutate()}
-                  >
-                    {generate.isPending ? 'Generando…' : provider ? `Generar con ${provider.name}` : 'Sin proveedor de IA'}
-                  </Button>
-                }
-              >
-                <label htmlFor="commit-msg">Mensaje de commit</label>
-              </SectionLabel>
-              <textarea
-                id="commit-msg"
-                rows={3}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="feat: describe el cambio"
-                className="w-full resize-y rounded-[10px] border border-line-strong px-3 py-2.5 font-mono text-[13px] leading-normal outline-none placeholder:text-muted focus:border-focus"
-              />
-              <div className="mt-2.5 flex gap-2">
-                <Button
-                  variant="primary"
-                  disabled={busy || !!op || !selected.length || !message.trim()}
-                  title={op ? `Termina el ${OP_LABEL[op]?.toLowerCase() ?? op} en curso primero` : undefined}
-                  onClick={() => void commit(false)}
-                >
-                  Commit ({selected.length})
-                </Button>
-                <Button
-                  disabled={busy || !!op || !selected.length || !message.trim()}
-                  title={op ? `Termina el ${OP_LABEL[op]?.toLowerCase() ?? op} en curso primero` : undefined}
-                  onClick={() => void commit(true)}
-                >
-                  Commit y push
-                </Button>
-                <Button variant="danger" disabled={busy || !selected.length} onClick={() => void discard()}>
-                  Descartar cambios
-                </Button>
-              </div>
-              <div className="mt-2.5">
-                <GitIdentityLine p={p} busy={busy} run={(method, params, done) => run.mutate({ method, params, done })} />
-              </div>
-            </div>
+            <GitCommitBox p={p} st={st} files={files} busy={busy} setBusy={setCommitting} run={runGit} />
           </div>
-        ) : (
-          st && (
-            <div className="flex items-center gap-2 rounded-xl border border-ok-line bg-ok-bg px-3.5 py-3 text-[13px] font-medium text-ok">
-              <span aria-hidden className="size-[7px] rounded-full bg-ok" />
-              Árbol de trabajo limpio, nada por commitear
-            </div>
-          )
-        )}
-
-        <div>
-          <SectionLabel>Historial</SectionLabel>
-          <div className="overflow-hidden rounded-xl border border-line">
-            {(log.data ?? []).map((c) => (
-              <div key={c.hash} className="flex items-center gap-3 border-b border-line-soft px-[13px] py-2.5 last:border-b-0">
-                <span className="selectable flex-none font-mono text-[11.5px] text-muted">{c.short}</span>
-                <span className="selectable min-w-0 flex-1 truncate font-mono text-[13px]" title={c.subject}>
-                  {c.subject}
-                </span>
-                <span className="flex-none text-[12px] text-muted">{c.author}</span>
-                <span className="w-20 flex-none text-right text-[12px] text-muted">{fmtAgo(c.at)}</span>
-              </div>
-            ))}
-            {log.data?.length === 0 && <div className="px-[13px] py-2.5 text-[12.5px] text-muted">Sin commits todavía</div>}
+          <Splitter width={split} onChange={(w) => set({ gitSplit: w })} />
+          <div className="min-h-0 min-w-0 flex-1">
+            <DiffPane projectId={p.id} picked={picked} />
           </div>
         </div>
-
-        <GitRemotes p={p} busy={busy} run={(method, params, done) => run.mutate({ method, params, done })} />
-
-        <ActivityPanel repo={p.path} projectId={p.id} />
-      </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pb-6">
+          {view === 'historial' && <History p={p} />}
+          {view === 'remotos' && <GitRemotes p={p} busy={busy} run={runGit} />}
+          {view === 'actividad' && <ActivityPanel repo={p.path} projectId={p.id} open />}
+        </div>
+      )}
     </div>
   )
 }

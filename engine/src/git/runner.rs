@@ -144,8 +144,39 @@ pub fn try_lock(path: &str) -> Option<RepoGuard> {
 
 // ── Construcción del comando ───────────────────────────────────────────
 
+fn git_bin() -> &'static std::sync::RwLock<String> {
+    static BIN: OnceLock<std::sync::RwLock<String>> = OnceLock::new();
+    BIN.get_or_init(|| std::sync::RwLock::new("git".into()))
+}
+
+/// Ejecutable de git a usar (vacío = el del PATH).
+pub fn set_git_bin(path: &str) {
+    *git_bin().write().unwrap() = if path.trim().is_empty() { "git".into() } else { path.trim().into() };
+}
+
+pub fn git_program() -> String {
+    git_bin().read().unwrap().clone()
+}
+
+/// Comprueba que `path` es un git utilizable; devuelve su versión.
+pub async fn probe_git(path: &str) -> Result<String> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() || !p.is_file() {
+        bail!("indica la ruta absoluta de un ejecutable de git");
+    }
+    let out = tokio::time::timeout(Duration::from_secs(5), Command::new(p).arg("--version").stdin(Stdio::null()).output())
+        .await
+        .map_err(|_| anyhow!("{path} no respondió"))?
+        .map_err(|e| anyhow!("no se pudo ejecutar {path}: {e}"))?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !v.starts_with("git version") {
+        bail!("{path} no parece git");
+    }
+    Ok(v)
+}
+
 fn base(path: Option<&str>, kind: Kind) -> Command {
-    let mut c = Command::new("git");
+    let mut c = Command::new(git_program());
     if let Some(p) = path {
         c.arg("-C").arg(p);
     }

@@ -91,6 +91,11 @@ async fn main() -> Result<()> {
     let ctx = Arc::new(Ctx { pool, out: tx, ptys: pty::PtyManager::default(), agents: agent::AgentManager::default(), data_dir });
     agent::recover(&ctx).await?;
     ctx.emit("engine.ready", json!({ "version": env!("CARGO_PKG_VERSION") }));
+    // Si la ruta guardada ya no sirve (brew desinstalado, etc.) se usa el git del PATH.
+    let saved = gitbg::prefs(&ctx).await.git_path;
+    if !saved.is_empty() && git::runner::probe_git(&saved).await.is_ok() {
+        git::runner::set_git_bin(&saved);
+    }
     gitbg::spawn_auto_fetch(ctx.clone());
 
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -113,7 +118,8 @@ async fn main() -> Result<()> {
             let id = req.get("id").cloned().unwrap_or(Value::Null);
             let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
             let params = req.get("params").cloned().unwrap_or(Value::Null);
-            let res = dispatch(&ctx, &method, params).await;
+            // En el heap: el future de dispatch es grande (muchos métodos) y desborda la pila del hilo.
+            let res = Box::pin(dispatch(&ctx, &method, params)).await;
             if id.is_null() {
                 return;
             }
@@ -152,11 +158,20 @@ async fn refresh(ctx: &Ctx, id: i64, path: &str) -> Result<Value> {
 
 async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
     match method {
-        "app.info" => Ok(json!({
+        "app.info" => {
+            let saved = gitbg::prefs(ctx).await.git_path;
+            let git_path_error = if saved.is_empty() {
+                None
+            } else {
+                git::runner::probe_git(&saved).await.err().map(|e| format!("{e:#}: se usa el git del PATH"))
+            };
+            Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "git": git::version().await,
+            "gitPathError": git_path_error,
             "providers": ai::providers().await,
-        })),
+        }))
+        }
 
         // ── Carpetas raíz ───────────────────────────────────────────
         "roots.list" => Ok(serde_json::to_value(db::roots(&ctx.pool).await?)?),
@@ -205,6 +220,7 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
             }
             let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
             std::fs::create_dir_all(&dest)?;
+            git::templates::write(&dest, &p_strs(&p, "gitignore"))?;
             let dest = dest.to_string_lossy().into_owned();
             if p.get("gitInit").and_then(Value::as_bool).unwrap_or(false) {
                 git::init(&dest).await?;
@@ -248,7 +264,8 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
         }
         "git.diff" => {
             let (_, path) = project_path(ctx, &p).await?;
-            Ok(json!(git::diff(&path, &p_strs(&p, "files"), 200_000).await?))
+            let mode = git::DiffMode::parse(p.get("mode").and_then(Value::as_str))?;
+            Ok(json!(git::diff(&path, &p_strs(&p, "files"), 200_000, mode).await?))
         }
         "git.commit" => {
             let (id, path) = project_path(ctx, &p).await?;
@@ -382,7 +399,11 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
         }
         "git.discard" => {
             let (id, path) = project_path(ctx, &p).await?;
-            let out = git::discard(&path, &p_strs(&p, "files")).await;
+            let files = p_strs(&p, "files");
+            let out = match p.get("side").and_then(Value::as_str) {
+                Some("unstaged") => git::work::discard_worktree(&path, &files).await,
+                _ => git::discard(&path, &files).await,
+            };
             let project = refresh(ctx, id, &path).await?;
             out?;
             Ok(json!({ "project": project }))
@@ -394,12 +415,60 @@ async fn dispatch(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value> {
             let (_, path) = project_path(ctx, &p).await?;
             let provider = p_str(&p, "provider")?;
             let model = p.get("model").and_then(Value::as_str).map(str::to_string);
-            let diff = git::diff(&path, &p_strs(&p, "files"), 60_000).await?;
+            let files = p_strs(&p, "files");
+            let diff = match p.get("mode").and_then(Value::as_str) {
+                // Amend: el commit resultante es lo preparado contra el padre del último commit.
+                Some("amend") => git::read_diff_amend(&path).await?,
+                m => git::diff(&path, &files, 60_000, git::DiffMode::parse(m)?).await?,
+            };
             if diff.trim().is_empty() {
-                bail!("no hay cambios seleccionados");
+                bail!("no hay cambios para describir");
             }
-            Ok(json!(ai::commit_message(&provider, model.as_deref(), &diff).await?))
+            let prompt = gitbg::prefs(ctx).await.commit_prompt;
+            Ok(json!(ai::commit_message(&provider, model.as_deref(), &diff, Some(&prompt)).await?))
         }
+        "ai.defaultCommitPrompt" => Ok(json!(ai::COMMIT_PROMPT)),
+        "git.stage" | "git.unstage" | "git.ignore" | "git.commitIndex" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let out = match method {
+                "git.stage" => git::work::stage(&path, &p_strs(&p, "files")).await,
+                "git.unstage" => git::work::unstage(&path, &p_strs(&p, "files")).await,
+                "git.ignore" => {
+                    let untrack = p.get("untrack").and_then(Value::as_bool).unwrap_or(false);
+                    git::work::ignore(&path, &p_str(&p, "pattern")?, untrack).await
+                }
+                _ => {
+                    let opts: git::work::CommitOpts = serde_json::from_value(p.get("opts").cloned().unwrap_or(json!({})))?;
+                    let push = p.get("push").and_then(Value::as_bool).unwrap_or(false);
+                    let out = git::work::commit(&path, &p_str(&p, "message")?, &opts).await;
+                    // El commit ya entró: un push rechazado se informa aparte, no como fallo del commit.
+                    let push_error = match (&out, push) {
+                        (Ok(_), true) => git::push(&path).await.err().map(|e| format!("{e:#}")),
+                        _ => None,
+                    };
+                    let project = refresh(ctx, id, &path).await?;
+                    return Ok(json!({ "output": out?, "project": project, "pushError": push_error }));
+                }
+            };
+            let project = refresh(ctx, id, &path).await?;
+            Ok(json!({ "output": out?, "project": project }))
+        }
+        "git.commitInfo" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let (last, recent, template, hooks) = tokio::join!(
+                git::work::last_message(&path),
+                git::work::recent_messages(&path),
+                git::work::commit_template(&path),
+                git::work::hooks(&path)
+            );
+            Ok(json!({ "lastMessage": last.unwrap_or_default(), "recent": recent, "template": template, "hooks": hooks }))
+        }
+        "git.ignored" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::work::ignored(&path).await?)?)
+        }
+        "git.gitignoreTemplates" => Ok(json!(git::templates::names())),
+        "git.probe" => Ok(json!(git::runner::probe_git(&p_str(&p, "path")?).await?)),
 
         // ── Agente ──────────────────────────────────────────────────
         "agent.sessions" => agent::sessions(ctx).await,

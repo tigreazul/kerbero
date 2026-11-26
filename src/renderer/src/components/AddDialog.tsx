@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import type { Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
@@ -38,6 +38,8 @@ export default function AddDialog() {
   const [parent, setParent] = useState('')
   const [parentEdited, setParentEdited] = useState(false)
   const [gitInit, setGitInit] = useState(true)
+  const [gitignore, setGitignore] = useState<string[]>(['macOS'])
+  const templates = useQuery({ queryKey: ['git.gitignoreTemplates'], queryFn: () => rpc<string[]>('git.gitignoreTemplates'), staleTime: Infinity })
   const [group, setGroup] = useState(groups[0]?.name ?? NEW)
   const [newGroup, setNewGroup] = useState('')
   const close = (): void => set({ adding: false })
@@ -80,7 +82,7 @@ export default function AddDialog() {
           ? await rpc<Project>('projects.add', { path: path.trim(), group: groupName })
           : mode === 'clonar'
             ? await rpc<Project>('projects.clone', { url: url.trim(), parent, name, group: groupName })
-            : await rpc<Project>('projects.create', { parent, name, group: groupName, gitInit })
+            : await rpc<Project>('projects.create', { parent, name, group: groupName, gitInit, gitignore })
       return { text: mode === 'clonar' ? `${p.name} clonado` : `${p.name} agregado`, id: p.id }
     },
     onSuccess: async (r) => {
@@ -240,10 +242,26 @@ export default function AddDialog() {
               )}
             </div>
             {mode === 'nuevo' && (
-              <label className="flex items-center gap-2 text-[13px]">
-                <input type="checkbox" checked={gitInit} onChange={(e) => setGitInit(e.target.checked)} className="accent-ink" />
-                Inicializar repositorio git
-              </label>
+              <>
+                <label className="flex items-center gap-2 text-[13px]">
+                  <input type="checkbox" checked={gitInit} onChange={(e) => setGitInit(e.target.checked)} className="accent-ink" />
+                  Inicializar repositorio git
+                </label>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px]">
+                  <span className="text-muted">.gitignore:</span>
+                  {(templates.data ?? []).map((t) => (
+                    <label key={t} className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={gitignore.includes(t)}
+                        onChange={(e) => setGitignore(e.target.checked ? [...gitignore, t] : gitignore.filter((x) => x !== t))}
+                        className="accent-ink"
+                      />
+                      {t}
+                    </label>
+                  ))}
+                </div>
+              </>
             )}
           </>
         )}

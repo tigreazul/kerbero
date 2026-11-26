@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-const COMMIT_PROMPT: &str = "Eres un generador de mensajes de commit. A partir del diff que recibes, \
+pub const COMMIT_PROMPT: &str = "Eres un generador de mensajes de commit. A partir del diff que recibes, \
 escribe UN mensaje de commit en español con formato Conventional Commits (tipo(ámbito opcional): resumen). \
 Asunto en imperativo, máximo 72 caracteres, sin punto final. Agrega un cuerpo breve solo si aporta el porqué. \
 Responde únicamente con el mensaje de commit en texto plano: sin comillas, sin bloques de código, sin explicaciones.";
@@ -71,26 +71,28 @@ fn tidy(raw: &str) -> String {
     t.trim().trim_matches('"').trim().to_string()
 }
 
-pub async fn commit_message(provider: &str, model: Option<&str>, diff: &str) -> Result<String> {
+/// `prompt`: instrucciones propias del usuario; None usa las de Kerbero.
+pub async fn commit_message(provider: &str, model: Option<&str>, diff: &str, prompt: Option<&str>) -> Result<String> {
     let input = format!("Diff:\n\n{diff}");
+    let prompt = prompt.filter(|p| !p.trim().is_empty()).unwrap_or(COMMIT_PROMPT);
     let raw = match provider {
         "claude" => {
             let mut c = Command::new("claude");
             c.args(["-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands"]);
-            c.args(["--system-prompt", COMMIT_PROMPT]);
+            c.args(["--system-prompt", prompt]);
             c.args(["--model", model.unwrap_or("haiku")]);
             run_cli(c, &input).await?
         }
         "codex" => {
             let mut c = Command::new("codex");
             c.args(["exec", "--skip-git-repo-check", "-"]);
-            run_cli(c, &format!("{COMMIT_PROMPT}\n\n{input}")).await?
+            run_cli(c, &format!("{prompt}\n\n{input}")).await?
         }
         "ollama" => {
             let model = model.ok_or_else(|| anyhow!("elige un modelo de Ollama en Ajustes"))?;
             let mut c = Command::new("ollama");
             c.args(["run", model]);
-            run_cli(c, &format!("{COMMIT_PROMPT}\n\n{input}")).await?
+            run_cli(c, &format!("{prompt}\n\n{input}")).await?
         }
         other => bail!("proveedor desconocido: {other}"),
     };
