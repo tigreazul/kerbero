@@ -24,6 +24,7 @@ const upsertTool = (list: AgentTool[], tool: AgentTool): AgentTool[] =>
 export function handleAgentEvent(ev: EngineEvent): void {
   const { sessionId, messageId } = ev.params as { sessionId: number; messageId: number }
   if (ev.method === 'agent.done') {
+    // ['agent'] cubre también ['agent', 'isolation', sessionId]: el turno pudo commitear en la rama aislada.
     void queryClient.invalidateQueries({ queryKey: ['agent'] }).then(() =>
       useAgentLive.setState((s) => {
         const { [sessionId]: _gone, ...rest } = s.live

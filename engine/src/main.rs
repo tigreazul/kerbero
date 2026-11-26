@@ -1,6 +1,7 @@
 //! Kerbero Core Engine: JSON-RPC 2.0 (una línea por mensaje) sobre stdio.
 
 mod agent;
+mod agentiso;
 mod ai;
 mod db;
 mod git;
@@ -481,6 +482,84 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
             Ok(json!(ai::commit_message(&provider, model.as_deref(), &diff, Some(&prompt)).await?))
         }
         "ai.defaultCommitPrompt" => Ok(json!(ai::COMMIT_PROMPT)),
+        "ai.cancel" => Ok(json!(ai::cancel(&p_str(&p, "jobId")?))),
+        "git.aiRange" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+            let main_first = p.get("prefer").and_then(Value::as_str) == Some("main");
+            Ok(serde_json::to_value(git::aictx::range_with(&path, s("base").as_deref(), s("head").as_deref(), main_first).await?)?)
+        }
+        "ai.explain" | "ai.review" | "ai.prText" | "ai.composeCommits" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            let provider = p_str(&p, "provider")?;
+            let model = p.get("model").and_then(Value::as_str).map(str::to_string);
+            let job = p.get("jobId").and_then(Value::as_str).map(str::to_string);
+            let (model, job) = (model.as_deref(), job.as_deref());
+            let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string).filter(|x| !x.trim().is_empty());
+            match method {
+                "ai.explain" => match s("rev") {
+                    Some(rev) => {
+                        let input = git::aictx::commit_input(&path, &rev, 60_000).await?;
+                        Ok(json!({ "text": ai::explain(&provider, model, &input, job).await? }))
+                    }
+                    None => {
+                        let r = git::aictx::range_with(&path, s("base").as_deref(), s("head").as_deref(), true).await?;
+                        if r.commits == 0 {
+                            bail!("no hay commits en {}..{}", r.base, r.head);
+                        }
+                        let input = git::aictx::range_input(&path, &r, 60_000).await?;
+                        Ok(json!({ "text": ai::explain(&provider, model, &input, job).await?, "range": r }))
+                    }
+                },
+                "ai.review" => {
+                    let r = git::aictx::range(&path, s("base").as_deref(), s("head").as_deref()).await?;
+                    let input = git::aictx::review_input(&path, &r, 100_000).await?;
+                    let v = ai::review(&provider, model, &input.text, job).await?;
+                    let (summary, findings) = ai::parse_review(&v, &input.files);
+                    Ok(json!({ "range": r, "summary": summary, "findings": findings, "dropped": input.dropped }))
+                }
+                "ai.prText" => {
+                    let r = git::aictx::range_with(&path, s("base").as_deref(), s("head").as_deref(), true).await?;
+                    if r.commits == 0 {
+                        bail!("la rama no tiene commits respecto a {}", r.base);
+                    }
+                    let input = git::aictx::range_input(&path, &r, 60_000).await?;
+                    let (title, body) = ai::pr_text(&provider, model, &input, job).await?;
+                    // Página para abrir el PR en la web (si el remoto es de un hosting conocido).
+                    // Rama destino sin el prefijo del remoto (origin/release/1.0 → release/1.0).
+                    let remote_ref = git::read(&path, &["rev-parse", "-q", "--verify", &format!("refs/remotes/{}", r.base)]).await.is_ok();
+                    let into = match r.base.split_once('/') {
+                        Some((_, b)) if remote_ref => b.to_string(),
+                        _ => r.base.clone(),
+                    };
+                    let url = git::remote::web_url(&path, "compare", Some(&into)).await.ok();
+                    Ok(json!({ "title": title, "body": body, "range": r, "url": url }))
+                }
+                _ => {
+                    let u = git::compose::units(&path).await?;
+                    let input = git::compose::plan_input(&u, 90_000);
+                    let v = ai::compose(&provider, model, &input, job).await?;
+                    let commits = git::compose::parse_plan(&v, &u);
+                    if commits.is_empty() {
+                        bail!("la IA no devolvió un plan de commits utilizable");
+                    }
+                    Ok(json!({ "fingerprint": u.fingerprint, "units": u.units, "excluded": u.excluded, "commits": commits }))
+                }
+            }
+        }
+        "git.composeUnits" => {
+            let (_, path) = project_path(ctx, &p).await?;
+            Ok(serde_json::to_value(git::compose::units(&path).await?)?)
+        }
+        "git.composeApply" => {
+            let (id, path) = project_path(ctx, &p).await?;
+            let groups: Vec<git::compose::Group> = serde_json::from_value(p.get("commits").cloned().unwrap_or(json!([])))?;
+            let out = git::compose::apply(&path, &p_str(&p, "fingerprint")?, &groups).await;
+            let project = refresh(ctx, id, &path).await?;
+            let a = out?;
+            let left = if a.left > 0 { format!("; {} cambio(s) quedan sin commitear", a.left) } else { String::new() };
+            Ok(json!({ "output": format!("{} commit(s) creados{left}", a.commits), "project": project, "backup": a.backup }))
+        }
         "git.stage" | "git.unstage" | "git.ignore" | "git.commitIndex" => {
             let (id, path) = project_path(ctx, &p).await?;
             let out = match method {
@@ -788,9 +867,40 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
                     text: p_str(&p, "text")?,
                     can_edit: p.get("canEdit").and_then(Value::as_bool).unwrap_or(false),
                     model: p.get("model").and_then(Value::as_str).map(str::to_string),
+                    isolated: p.get("isolated").and_then(Value::as_bool).unwrap_or(false),
+                    git_context: p.get("gitContext").and_then(Value::as_bool).unwrap_or(false),
                 },
             )
             .await
+        }
+        "agent.isolation" => {
+            let s = agentiso::get(ctx, p_i64(&p, "sessionId")?).await?;
+            let proj = db::get_project(&ctx.pool, s.project_id).await?;
+            Ok(serde_json::to_value(agentiso::info(ctx, s.id, &proj.path).await?)?)
+        }
+        "agent.isoMerge" | "agent.isoClose" | "agent.isoDiscard" => {
+            let sid = p_i64(&p, "sessionId")?;
+            let s = agentiso::get(ctx, sid).await?;
+            let proj = db::get_project(&ctx.pool, s.project_id).await?;
+            let path = proj.path.clone();
+            // Fusionar mueve la rama del proyecto sin registrarse en deshacer.
+            undo::invalidate(&path);
+            let out = match method {
+                "agent.isoMerge" => {
+                    let squash = p.get("squash").and_then(Value::as_bool).unwrap_or(false);
+                    Box::pin(agentiso::merge(ctx, sid, &path, squash, p.get("message").and_then(Value::as_str))).await?
+                }
+                "agent.isoClose" => {
+                    agentiso::close(ctx, sid, &path, p.get("force").and_then(Value::as_bool).unwrap_or(false)).await?;
+                    Value::Null
+                }
+                _ => {
+                    agentiso::discard(ctx, sid, &path).await?;
+                    Value::Null
+                }
+            };
+            let project = refresh(ctx, s.project_id, &path).await?;
+            Ok(json!({ "result": out, "project": project }))
         }
         "agent.stop" => {
             ctx.agents.stop(p_i64(&p, "sessionId")?);

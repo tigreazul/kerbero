@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUp, Folder, Monitor, PanelRightOpen, Square } from 'lucide-react'
+import { ArrowUp, Folder, GitBranch, Monitor, PanelRightOpen, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { AgentMessage, AgentTool, Project } from '@shared/types'
 import { beginTurn, useAgentLive } from '../lib/agent'
 import { errText, rpc } from '../lib/api'
 import { useAgentSessions, useAppInfo, useResources } from '../lib/queries'
 import { useStore } from '../lib/store'
+import AgentIsolation from './AgentIsolation'
 import ResourcePanel from './ResourcePanel'
 import { Button, Segmented } from './ui'
 
@@ -71,7 +72,7 @@ function Tools({ tools }: { tools: AgentTool[] }) {
 
 export default function AgentTab({ project: p }: { project: Project }) {
   const qc = useQueryClient()
-  const { agentSession, agentModel, panelCollapsed, set, toast } = useStore()
+  const { agentSession, agentModel, agentGitContext, panelCollapsed, set, toast } = useStore()
   const input = useRef<HTMLTextAreaElement>(null)
   const { data: info } = useAppInfo()
   const sessions = useAgentSessions()
@@ -79,6 +80,8 @@ export default function AgentTab({ project: p }: { project: Project }) {
   const mcpOn = (resources.data?.mcp ?? []).filter((m) => m.enabled).length
   const [prompt, setPrompt] = useState('')
   const [canEdit, setCanEdit] = useState(false)
+  /** Solo al crear sesión: trabajar en una rama kerbero/… con su propio worktree. */
+  const [isolated, setIsolated] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
 
   const known = (sessions.data?.sessions ?? []).filter((s) => s.projectId === p.id)
@@ -90,6 +93,11 @@ export default function AgentTab({ project: p }: { project: Project }) {
   const running = !!live || (sessionId != null && (sessions.data?.running ?? []).includes(sessionId))
   const claude = info?.providers.find((x) => x.id === 'claude')
   const setSession = (id: number | null): void => set({ agentSession: { ...agentSession, [p.id]: id } })
+  const gitContext = p.hasGit && !!agentGitContext[p.id]
+  const creatingIsolated = sessionId == null && p.hasGit && isolated
+  const isoState = session?.isoState ?? null
+  // Una sesión aislada fusionada o descartada ya no tiene dónde trabajar.
+  const isoEnded = isoState === 'merged' || isoState === 'discarded'
 
   const messages = useQuery({
     queryKey: ['agent', 'messages', sessionId],
@@ -99,7 +107,10 @@ export default function AgentTab({ project: p }: { project: Project }) {
 
   useEffect(() => {
     if (session) setCanEdit(session.canEdit)
-    else if (sessionId == null) setCanEdit(false)
+    else if (sessionId == null) {
+      setCanEdit(false)
+      setIsolated(false)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, session?.canEdit])
 
@@ -114,8 +125,10 @@ export default function AgentTab({ project: p }: { project: Project }) {
         projectId: p.id,
         sessionId,
         text,
-        canEdit,
-        model: agentModel || undefined
+        canEdit: canEdit || creatingIsolated,
+        model: agentModel || undefined,
+        gitContext,
+        ...(creatingIsolated ? { isolated: true } : {})
       }),
     onSuccess: (r) => {
       beginTurn(r.sessionId, r.messageId)
@@ -135,7 +148,7 @@ export default function AgentTab({ project: p }: { project: Project }) {
   }, [prompt])
 
   const submit = (): void => {
-    if (prompt.trim() && !running && !send.isPending) send.mutate(prompt)
+    if (prompt.trim() && !running && !send.isPending && !isoEnded) send.mutate(prompt)
   }
 
   const changeMode = async (edit: boolean): Promise<void> => {
@@ -154,14 +167,25 @@ export default function AgentTab({ project: p }: { project: Project }) {
     if (sessionId == null) return
     const ok = await window.kerbero.confirm({
       message: '¿Eliminar esta sesión?',
-      detail: 'Se borra la conversación guardada en Kerbero. Los archivos del proyecto no cambian.',
+      detail:
+        isoState === 'active'
+          ? `Se borra la conversación guardada en Kerbero y se descarta su rama aislada${session?.branch ? ` ${session.branch}` : ''} con su worktree (queda un respaldo en refs/kerbero/backup/agente-${sessionId}-…). Tu carpeta no cambia.`
+          : 'Se borra la conversación guardada en Kerbero. Los archivos del proyecto no cambian.',
       confirmLabel: 'Eliminar',
       danger: true
     })
     if (!ok) return
-    await rpc('agent.deleteSession', { sessionId }).catch((e) => toast(errText(e), 'error'))
+    const ok2 = await rpc('agent.deleteSession', { sessionId }).then(
+      () => true,
+      (e) => {
+        toast(errText(e), 'error')
+        return false
+      }
+    )
+    if (!ok2) return
     setSession(null)
     void qc.invalidateQueries({ queryKey: ['agent'] })
+    if (isoState === 'active') void qc.invalidateQueries({ queryKey: ['git', p.id] })
   }
 
   const list = messages.data ?? []
@@ -188,6 +212,28 @@ export default function AgentTab({ project: p }: { project: Project }) {
               </button>
             ))}
           </div>
+          {p.hasGit && (
+            <div className="mt-3 flex flex-col items-center gap-1.5">
+              <span id="agent-where" className="text-[12.5px] font-medium text-muted">
+                Dónde trabaja
+              </span>
+              <div role="group" aria-labelledby="agent-where">
+                <Segmented
+                  value={isolated ? 'aislada' : 'proyecto'}
+                  onChange={(v) => setIsolated(v === 'aislada')}
+                  options={[
+                    { value: 'proyecto', label: 'En el proyecto' },
+                    { value: 'aislada', label: 'En rama aislada' }
+                  ]}
+                />
+              </div>
+              {isolated && (
+                <div className="max-w-md text-[12px] text-sub">
+                  El agente trabaja en una rama <span className="font-mono">kerbero/…</span> con su propia copia del repo; tu carpeta no cambia hasta que fusiones.
+                </div>
+              )}
+            </div>
+          )}
           {claude && !claude.available && (
             <div className="mt-2 max-w-md text-[12.5px] text-danger">
               No se encontró la CLI <span className="font-mono">claude</span>. Instálala para usar el agente.
@@ -197,14 +243,27 @@ export default function AgentTab({ project: p }: { project: Project }) {
       ) : (
         <div ref={scroller} className={`min-h-0 flex-1 overflow-y-auto py-[22px] pl-6 ${panelCollapsed ? 'pr-14' : 'pr-6'}`}>
           <div className="mx-auto flex max-w-[860px] flex-col gap-5">
-            <div className="flex justify-end gap-1.5">
-              <Button size="sm" variant="danger" onClick={() => void remove()}>
+            <div className="flex items-center justify-end gap-1.5">
+              {isoState && session?.branch && (
+                <span
+                  className="mr-auto inline-flex min-w-0 items-center gap-1.5 rounded-full bg-seg px-2.5 py-[3px] text-[12px] text-sub"
+                  title="Sesión aislada: el agente trabaja en su propia rama y worktree"
+                >
+                  <GitBranch size={13} strokeWidth={1.8} className="flex-none" />
+                  <span className="truncate font-mono text-ink-2">{session.branch}</span>
+                  <span className={isoState === 'active' ? 'text-ok' : 'text-muted'}>
+                    · {isoState === 'active' ? 'activa' : isoState === 'merged' ? 'fusionada' : 'descartada'}
+                  </span>
+                </span>
+              )}
+              <Button size="sm" variant="danger" disabled={running} title={running ? 'Detén el agente para eliminar la sesión' : undefined} onClick={() => void remove()}>
                 Eliminar
               </Button>
               <Button size="sm" onClick={() => setSession(null)}>
                 Nueva sesión
               </Button>
             </div>
+            {isoState && <AgentIsolation key={sessionId} p={p} sessionId={sessionId} running={running} />}
             {list.map((m) => {
               if (m.role === 'user') {
                 return (
@@ -260,6 +319,7 @@ export default function AgentTab({ project: p }: { project: Project }) {
               ref={input}
               aria-label="Instrucción para el agente"
               rows={3}
+              disabled={isoEnded}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => {
@@ -268,18 +328,42 @@ export default function AgentTab({ project: p }: { project: Project }) {
                   submit()
                 }
               }}
-              placeholder="Pide lo que quieras sobre este proyecto"
+              placeholder={isoEnded ? 'Esta sesión aislada terminó: empieza una nueva' : 'Pide lo que quieras sobre este proyecto'}
               className="block min-h-[66px] w-full resize-none border-0 bg-transparent p-0 text-[14.5px] leading-[1.55] outline-none placeholder:text-muted"
             />
             <div className="mt-2.5 flex cursor-default items-center gap-2">
-              <Segmented
-                value={canEdit ? 'editar' : 'leer'}
-                onChange={(v) => void changeMode(v === 'editar')}
-                options={[
-                  { value: 'leer', label: 'Solo lectura' },
-                  { value: 'editar', label: 'Puede editar' }
-                ]}
-              />
+              {creatingIsolated || (isoState != null && !isoEnded) ? (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-[9px] bg-seg px-3 py-[6px] text-[12.5px] font-medium text-ink"
+                  title="En su rama aislada el agente siempre puede editar: tu carpeta no cambia hasta que fusiones"
+                >
+                  Puede editar
+                  <span className="font-normal text-muted">· en su rama</span>
+                </span>
+              ) : (
+                <Segmented
+                  value={canEdit ? 'editar' : 'leer'}
+                  onChange={(v) => void changeMode(v === 'editar')}
+                  options={[
+                    { value: 'leer', label: 'Solo lectura' },
+                    { value: 'editar', label: 'Puede editar' }
+                  ]}
+                />
+              )}
+              {p.hasGit && (
+                <button
+                  type="button"
+                  aria-pressed={gitContext}
+                  title="Adjunta rama, estado, últimos commits y diff sin commitear (truncado) a cada mensaje"
+                  onClick={() => set({ agentGitContext: { ...agentGitContext, [p.id]: !gitContext } })}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-[4px] text-[12px] font-medium ${
+                    gitContext ? 'border-transparent bg-ok-bg text-ok' : 'border-line bg-transparent text-sub hover:bg-hover'
+                  }`}
+                >
+                  <GitBranch size={12} strokeWidth={2} />
+                  Contexto git
+                </button>
+              )}
               {mcpOn > 0 && (
                 <span className="font-mono text-[11.5px] font-medium text-warn-ink" title="Servidores MCP activos: el agente los usa sin pedir confirmación">
                   MCP · {mcpOn}
@@ -313,7 +397,7 @@ export default function AgentTab({ project: p }: { project: Project }) {
                   type="button"
                   aria-label="Enviar"
                   title="Enviar"
-                  disabled={!prompt.trim() || send.isPending || claude?.available === false}
+                  disabled={!prompt.trim() || send.isPending || claude?.available === false || isoEnded}
                   onClick={submit}
                   className="flex size-[30px] flex-none items-center justify-center rounded-full border-0 bg-primary text-primary-ink hover:bg-primary-hover"
                 >

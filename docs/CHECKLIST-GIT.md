@@ -2,7 +2,7 @@
 
 Seguimiento de [PLAN-GIT.md](PLAN-GIT.md). Un ítem se marca con `[x]` solo cuando está implementado, compila y está probado con un perfil aislado y repos desechables. `[~]` = en curso.
 
-Progreso: **103 / 128**
+Progreso: **109 / 128**
 
 | Fase | Hechos |
 |---|---|
@@ -13,7 +13,7 @@ Progreso: **103 / 128**
 | 4 Ramas, stash, worktrees | 16 / 16 ✅ |
 | 5 Grafo | 8 / 8 ✅ |
 | 6 Merge, rebase, conflictos | 12 / 12 ✅ |
-| 7 IA y agente | 0 / 6 |
+| 7 IA y agente | 6 / 6 ✅ |
 | 8 Hosting gh/glab | 0 / 5 |
 | 9 Productividad | 0 / 14 |
 
@@ -145,12 +145,12 @@ Progreso: **103 / 128**
 
 ## Fase 7 — IA y agente sobre git
 
-- [ ] 7.1 Explicar commit o rama con IA
-- [ ] 7.2 Revisión de código de la rama antes del push
-- [ ] 7.3 Contexto git opcional para el agente
-- [ ] 7.4 Sesiones de agente en rama / worktree aislado
-- [ ] 7.5 Commit Composer (dividir WIP en commits)
-- [ ] 7.6 Título y cuerpo de PR generados por IA
+- [x] 7.1 Explicar commit o rama con IA
+- [x] 7.2 Revisión de código de la rama antes del push
+- [x] 7.3 Contexto git opcional para el agente
+- [x] 7.4 Sesiones de agente en rama / worktree aislado
+- [x] 7.5 Commit Composer (dividir WIP en commits)
+- [x] 7.6 Título y cuerpo de PR generados por IA (generar, copiar y abrir la página del hosting; crear el PR con gh/glab queda en la Fase 8)
 
 ## Fase 8 — Hosting `gh` / `glab` (opcional)
 

@@ -179,7 +179,7 @@ export default function GitTab({ project: p }: { project: Project }) {
   const set = useStore((s) => s.set)
   const [picked, setPicked] = useState<Picked | null>(null)
   const [fileView, setFileView] = useState<{ file: string; rev?: string; from: GitView } | null>(null)
-  const [cmp, setCmp] = useState<{ a?: string; b?: string; n: number }>({ n: 0 })
+  const [cmp, setCmp] = useState<{ a?: string; b?: string; file?: string; line?: number | null; n: number }>({ n: 0 })
   const [focus, setFocus] = useState<{ hash: string; n: number } | null>(null)
   // Diálogos de merge, rebase y rebase interactivo.
   const [dialog, setDialog] = useState<
@@ -355,7 +355,12 @@ export default function GitTab({ project: p }: { project: Project }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-none flex-col gap-3 px-[22px] pt-4 pb-3">
-        <GitToolbar p={p} st={st} dirty={files.length} busy={busy} run={runGit} />
+        <GitToolbar p={p} st={st} dirty={files.length} busy={busy} run={runGit}
+            onOpenFinding={(f) => {
+              setCmp((c) => ({ a: f.base, b: f.head, file: f.file, line: f.line, n: c.n + 1 }))
+              set({ gitView: 'comparar' })
+            }}
+          />
         <RunningOps repo={p.path} />
         {op && (
           <div role="alert" className="flex flex-col gap-2.5 rounded-xl border border-warn px-3.5 py-3">
@@ -479,7 +484,7 @@ export default function GitTab({ project: p }: { project: Project }) {
         </div>
       ) : view === 'comparar' ? (
         <div className="flex min-h-0 flex-1 border-t border-line">
-          <GitCompare key={cmp.n} p={p} a={cmp.a} b={cmp.b} />
+          <GitCompare key={cmp.n} p={p} a={cmp.a} b={cmp.b} file={cmp.file} line={cmp.line} />
         </div>
       ) : view === 'archivo' && fileView ? (
         <div className="flex min-h-0 flex-1 flex-col border-t border-line">

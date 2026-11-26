@@ -5,6 +5,8 @@ import type { GitRemote, GitStatus, Project, PullMode, UndoInfo } from '@shared/
 import { errText, fmtAgo, rpc } from '../lib/api'
 import { PULL_LABEL, useGitPrefs } from '../lib/git'
 import { useStore } from '../lib/store'
+import BranchReview, { type OpenFinding } from './BranchReview'
+import PrTextDialog from './PrTextDialog'
 import { Button } from './ui'
 
 export type RunGit = (method: string, params: Record<string, unknown> | undefined, done: string) => void
@@ -149,18 +151,22 @@ export default function GitToolbar({
   st,
   dirty,
   busy,
-  run
+  run,
+  onOpenFinding
 }: {
   p: Project
   st: GitStatus | undefined
   dirty: number
   busy: boolean
   run: RunGit
+  /** Abre un hallazgo de la revisión con IA en la comparación (base → head, archivo y línea). */
+  onOpenFinding?: OpenFinding
 }) {
   const toast = useStore((s) => s.toast)
   const prefs = useGitPrefs()
   const [menu, setMenu] = useState<'pull' | 'push' | 'branch' | 'web' | null>(null)
   const [pushDialog, setPushDialog] = useState(false)
+  const [aiDialog, setAiDialog] = useState<'review' | 'pr' | null>(null)
   const branches = useQuery({
     queryKey: ['git', p.id, 'branches'],
     queryFn: () => rpc<string[]>('git.branches', { projectId: p.id }),
@@ -294,19 +300,33 @@ export default function GitToolbar({
           >
             Push
           </Button>
-          <Button size="sm" className={caret} disabled={busy || !hasRemote} aria-label="Opciones de push" aria-expanded={menu === 'push'} onClick={() => setMenu(menu === 'push' ? null : 'push')}>
+          {/* El menú se abre también sin remoto: la revisión con IA no lo necesita. */}
+          <Button size="sm" className={caret} disabled={busy} aria-label="Opciones de push" aria-expanded={menu === 'push'} onClick={() => setMenu(menu === 'push' ? null : 'push')}>
             <ChevronDown size={13} />
           </Button>
           <Menu open={menu === 'push'} onClose={close}>
-            <Item onClick={() => void push()}>Push a {st?.upstream ?? 'origin (nuevo upstream)'}</Item>
+            {hasRemote && (
+              <>
+                <Item onClick={() => void push()}>Push a {st?.upstream ?? 'origin (nuevo upstream)'}</Item>
+                <Item
+                  onClick={() => {
+                    close()
+                    setPushDialog(true)
+                  }}
+                  hint="Otro remoto o rama, -u, tags, force-with-lease"
+                >
+                  Opciones…
+                </Item>
+              </>
+            )}
             <Item
               onClick={() => {
                 close()
-                setPushDialog(true)
+                setAiDialog('review')
               }}
-              hint="Otro remoto o rama, -u, tags, force-with-lease"
+              hint="Hallazgos de los commits que aún no están en la base"
             >
-              Opciones…
+              Revisar con IA antes del push…
             </Item>
           </Menu>
         </div>
@@ -343,6 +363,14 @@ export default function GitToolbar({
             <Item onClick={() => void openWeb('repo')}>Abrir repositorio</Item>
             <Item onClick={() => void openWeb('branch')}>Abrir rama actual</Item>
             <Item onClick={() => void openWeb('compare')}>Comparar con la rama principal</Item>
+            <Item
+              onClick={() => {
+                close()
+                setAiDialog('pr')
+              }}
+            >
+              Crear PR con texto de IA…
+            </Item>
           </Menu>
         </div>
       </div>
@@ -350,6 +378,8 @@ export default function GitToolbar({
         <div className="pl-[22px] text-[11.5px] text-muted">último fetch {fmtAgo(p.lastFetchAt)}</div>
       )}
       {pushDialog && <PushDialog p={p} st={st} onClose={() => setPushDialog(false)} run={run} />}
+      {aiDialog === 'review' && <BranchReview p={p} onClose={() => setAiDialog(null)} onOpenFinding={(f) => onOpenFinding?.(f)} />}
+      {aiDialog === 'pr' && <PrTextDialog p={p} onClose={() => setAiDialog(null)} />}
     </div>
   )
 }

@@ -14,6 +14,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Undo2,
   X
 } from 'lucide-react'
@@ -22,6 +23,7 @@ import type { ChangedFile, CommitDetail, GitStatus, LogEntry, LogQuery, Project,
 import { errText, fmtAgo, fmtDate, rpc } from '../lib/api'
 import { useDiffPrefs } from '../lib/diff'
 import { useStore } from '../lib/store'
+import AiExplainDialog from './AiExplainDialog'
 import DiffViewer from './DiffViewer'
 import { fmtSize } from './GitChanges'
 import type { RunGit } from './GitToolbar'
@@ -789,6 +791,7 @@ function Detail({ p, hash, run, busy, locals, onSelect, onOpenFile, onCompare }:
   const [menu, setMenu] = useState<'reset' | null>(null)
   const [branching, setBranching] = useState(false)
   const [exploring, setExploring] = useState(false)
+  const [explaining, setExplaining] = useState(false)
   const [diffH, setDiffH] = useState(340)
   const paneRef = useRef<HTMLDivElement>(null)
 
@@ -797,6 +800,7 @@ function Detail({ p, hash, run, busy, locals, onSelect, onOpenFile, onCompare }:
     setPickedFile(null)
     setMenu(null)
     setBranching(false)
+    setExplaining(false)
   }, [hash])
 
   const copy = async (text: string, done: string): Promise<void> => {
@@ -967,6 +971,9 @@ function Detail({ p, hash, run, busy, locals, onSelect, onOpenFile, onCompare }:
             <Button size="sm" onClick={() => setExploring(true)}>
               <Folder size={13} /> Explorar archivos
             </Button>
+            <Button size="sm" onClick={() => setExplaining(true)}>
+              <Sparkles size={13} /> Explicar con IA
+            </Button>
           </div>
         </div>
 
@@ -1025,6 +1032,7 @@ function Detail({ p, hash, run, busy, locals, onSelect, onOpenFile, onCompare }:
       )}
 
       {exploring && <Explorer p={p} rev={d.hash} run={run} busy={busy} onClose={() => setExploring(false)} />}
+      {explaining && <AiExplainDialog p={p} target={{ kind: 'commit', rev: d.hash, title: d.subject }} onClose={() => setExplaining(false)} />}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { ChevronDown, Copy, GitBranch, MoreHorizontal, RotateCw, Search, Tag as TagIcon, X } from 'lucide-react'
+import { ChevronDown, Copy, GitBranch, MoreHorizontal, RotateCw, Search, Sparkles, Tag as TagIcon, X } from 'lucide-react'
 import {
   memo,
   useCallback,
@@ -14,6 +14,7 @@ import {
 import type { GraphPage, GraphRow, LogEntry, Project, Refs } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
 import { useStore } from '../lib/store'
+import AiExplainDialog from './AiExplainDialog'
 import type { RunGit } from './GitToolbar'
 import { Avatar, Button, Segmented } from './ui'
 
@@ -673,6 +674,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
   const [sub, setSub] = useState<{ at: Anchor; acts: Act[] } | null>(null)
   const [inline, setInline] = useState<{ kind: 'branch' | 'tag'; hash: string; short: string } | null>(null)
   const [squash, setSquash] = useState<CRow[] | null>(null)
+  const [explain, setExplain] = useState<{ rev: string; title: string } | null>(null)
 
   // Handlers estables para las filas memoizadas (leen el estado más reciente por ref).
   const latest = useRef({ rows, sel, onShowCommit })
@@ -803,6 +805,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
       const r = selRows[0]
       return [
         { key: 'show', label: 'Ver detalle', run: () => onShowCommit(r.hash) },
+        { key: 'explain', label: 'Explicar commit con IA', run: () => setExplain({ rev: r.hash, title: r.subject }) },
         { key: 'copy', label: 'Copiar SHA', run: () => void copy(r.hash, 'SHA') },
         { key: 'branch', label: 'Crear rama aquí', disabled: busy, run: () => setInline({ kind: 'branch', hash: r.hash, short: r.short }) },
         { key: 'tag', label: 'Crear tag aquí', disabled: busy, run: () => setInline({ kind: 'tag', hash: r.hash, short: r.short }) },
@@ -851,6 +854,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
   const closeMenu = useCallback(() => setMenu(null), [])
   const closeSub = useCallback(() => setSub(null), [])
   const closeSquash = useCallback(() => setSquash(null), [])
+  const closeExplain = useCallback(() => setExplain(null), [])
 
   const hiddenCols = fullWidth - cols
 
@@ -1010,6 +1014,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
                 }}
               >
                 {a.key === 'copy' && <Copy size={12} />}
+                {a.key === 'explain' && <Sparkles size={12} />}
                 {a.label}
                 {a.sub && <ChevronDown size={12} />}
               </Button>
@@ -1088,6 +1093,7 @@ export default function GitGraph({ p, run, busy, dirty, onShowCommit, onCompare,
         </FloatMenu>
       )}
 
+      {explain && <AiExplainDialog p={p} target={{ kind: 'commit', rev: explain.rev, title: explain.title }} onClose={closeExplain} />}
       {squash && <SquashDialog p={p} rows={squash} run={run} onClose={closeSquash} onDone={() => setSel(new Set())} />}
     </div>
   )

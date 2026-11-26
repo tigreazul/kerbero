@@ -1,5 +1,7 @@
 //! Operaciones Git mediante la CLI del sistema.
 
+pub mod aictx;
+pub mod compose;
 pub mod graph;
 pub mod history;
 pub mod merge;
@@ -2039,5 +2041,237 @@ mod tests {
         assert!(activity(Some(p)).iter().any(|a| a.command.starts_with("git push") && a.status == "ok"));
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&remote);
+    }
+
+    #[tokio::test]
+    async fn commit_composer_splits_hunks_without_touching_worktree() {
+        let d = repo("compose");
+        let p = d.to_str().unwrap();
+        let body: String = (1..=30).map(|i| format!("l{i}\n")).collect();
+        std::fs::write(d.join("a.txt"), &body).unwrap();
+        std::fs::write(d.join("d.txt"), "borrar\n").unwrap();
+        std::fs::write(d.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "datos"]);
+        let base = read(p, &["rev-parse", "HEAD"]).await.unwrap().trim().to_string();
+        // Dos hunks en a.txt, un borrado, un binario y un archivo nuevo sin seguimiento.
+        let edited = body.replace("l1\n", "L1\n").replace("l30\n", "L30\nl31\n");
+        std::fs::write(d.join("a.txt"), &edited).unwrap();
+        std::fs::remove_file(d.join("d.txt")).unwrap();
+        std::fs::write(d.join("bin.dat"), [9u8, 0, 9]).unwrap();
+        std::fs::write(d.join("nuevo.txt"), "hola\n").unwrap();
+        // Además algo preparado: el Composer trabaja sobre todo (preparado o no).
+        sh(&d, &["add", "bin.dat"]);
+        let u = compose::units(p).await.unwrap();
+        let ids = |f: &str| u.units.iter().filter(|x| x.file == f).map(|x| x.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("a.txt").len(), 2, "{:?}", u.units);
+        assert_eq!(u.units.iter().find(|x| x.file == "bin.dat").unwrap().label, "binario");
+        let a = ids("a.txt");
+        let snapshot = |f: &str| std::fs::read(d.join(f)).ok();
+        let before: Vec<_> = ["a.txt", "bin.dat", "nuevo.txt", "d.txt"].iter().map(|f| snapshot(f)).collect();
+        let groups = vec![
+            compose::Group { message: "feat: primero".into(), units: vec![a[0].clone(), ids("nuevo.txt")[0].clone()] },
+            compose::Group { message: "chore: borrar d".into(), units: ids("d.txt") },
+        ];
+        // Unidad repetida o desconocida: no se toca nada.
+        let bad = vec![compose::Group { message: "x".into(), units: vec![a[0].clone(), a[0].clone()] }];
+        assert!(compose::apply(p, &u.fingerprint, &bad).await.is_err());
+        assert!(compose::apply(p, "otro", &groups).await.is_err(), "huella vieja");
+        assert_eq!(read(p, &["rev-parse", "HEAD"]).await.unwrap().trim(), base);
+        // Deshacer vuelve a la base dejando lo commiteado preparado.
+        let none = serde_json::json!({});
+        let b = crate::undo::before(p, "git.composeApply", &none).await;
+        let r = compose::apply(p, &u.fingerprint, &groups).await.unwrap();
+        crate::undo::record(p, "git.composeApply", &none, b).await;
+        assert_eq!((r.commits, r.left), (2, 2));
+        let after: Vec<_> = ["a.txt", "bin.dat", "nuevo.txt", "d.txt"].iter().map(|f| snapshot(f)).collect();
+        assert_eq!(before, after, "el árbol de trabajo no cambia");
+        let first = read(p, &["show", "HEAD~1:a.txt"]).await.unwrap();
+        assert!(first.starts_with("L1\n") && first.ends_with("l30\n"), "solo el primer hunk: {first}");
+        assert_eq!(read(p, &["show", "HEAD~1:nuevo.txt"]).await.unwrap(), "hola\n");
+        assert!(read(p, &["cat-file", "-e", "HEAD:d.txt"]).await.is_err());
+        assert_eq!(read(p, &["log", "-1", "--format=%s"]).await.unwrap().trim(), "chore: borrar d");
+        // Queda pendiente el segundo hunk y el binario, sin preparar.
+        let st = status(p).await.unwrap();
+        let mut left: Vec<_> = st.files.iter().map(|f| f.path.clone()).collect();
+        left.sort();
+        assert_eq!(left, ["a.txt", "bin.dat"]);
+        assert!(read(p, &["show-ref", "--verify", &r.backup]).await.is_ok());
+        crate::undo::undo(p).await.unwrap();
+        assert_eq!(read(p, &["rev-parse", "HEAD"]).await.unwrap().trim(), base);
+        let after: Vec<_> = ["a.txt", "bin.dat", "nuevo.txt", "d.txt"].iter().map(|f| snapshot(f)).collect();
+        assert_eq!(before, after);
+        // El índice vuelve a como estaba: solo bin.dat preparado.
+        let staged = read(p, &["diff", "--cached", "--name-only"]).await.unwrap();
+        assert_eq!(staged.trim(), "bin.dat");
+        // Rehacer: vuelven los commits y el índice queda igual a ellos (nada preparado al revés).
+        crate::undo::redo(p).await.unwrap();
+        assert_eq!(read(p, &["rev-parse", "HEAD"]).await.unwrap().trim(), r.tip);
+        assert!(read(p, &["diff", "--cached", "--quiet"]).await.is_ok(), "índice = commits compuestos");
+        // Y deshacer otra vez restaura de nuevo el índice de antes.
+        crate::undo::undo(p).await.unwrap();
+        assert_eq!(read(p, &["diff", "--cached", "--name-only"]).await.unwrap().trim(), "bin.dat");
+        crate::undo::redo(p).await.unwrap();
+        let after: Vec<_> = ["a.txt", "bin.dat", "nuevo.txt", "d.txt"].iter().map(|f| snapshot(f)).collect();
+        assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn ai_range_and_review_input() {
+        let d = repo("airange");
+        let p = d.to_str().unwrap();
+        sh(&d, &["switch", "-qc", "tema"]);
+        std::fs::write(d.join("a.txt"), "base\nnueva\n").unwrap();
+        sh(&d, &["commit", "-qam", "agrega línea"]);
+        let r = aictx::range(p, None, None).await.unwrap();
+        assert_eq!((r.base.as_str(), r.commits), ("main", 1));
+        let ri = aictx::review_input(p, &r, 100_000).await.unwrap();
+        assert!(ri.text.contains("[2]+nueva"), "{}", ri.text);
+        assert_eq!(ri.files.get("a.txt"), Some(&vec![(1, 2)]));
+        let ci = aictx::commit_input(p, "HEAD", 60_000).await.unwrap();
+        assert!(ci.contains("agrega línea") && ci.contains("+nueva"));
+        assert!(aictx::commit_input(p, "--output=/tmp/x", 100).await.is_err());
+        let ctx = aictx::agent_context(p, 5_000).await;
+        assert!(ctx.contains("Rama: tema") && ctx.contains("agrega línea"));
+        // Rama publicada: su rama remota no tiene diferencias; con «rama principal primero»
+        // la base es main.
+        let remote = d.with_extension("remote.git");
+        let _ = std::fs::remove_dir_all(&remote);
+        sh(&d, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        sh(&d, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&d, &["push", "-q", "-u", "origin", "tema"]);
+        let up = aictx::range(p, None, None).await.unwrap();
+        assert_eq!((up.base.as_str(), up.commits), ("origin/tema", 0));
+        let main = aictx::range_with(p, None, None, true).await.unwrap();
+        assert_eq!((main.base.as_str(), main.commits), ("main", 1));
+        let _ = std::fs::remove_dir_all(&remote);
+        // Base sin historia común.
+        sh(&d, &["switch", "-q", "--orphan", "solo"]);
+        std::fs::write(d.join("z.txt"), "z\n").unwrap();
+        sh(&d, &["add", "z.txt"]);
+        sh(&d, &["commit", "-qm", "z"]);
+        assert!(aictx::range(p, Some("main"), None).await.is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn phase6_edge_cases() {
+        use merge::*;
+        // ff + «no crear el commit»: queda un merge preparado (no un avance silencioso).
+        let d = repo("p6ff");
+        let p = d.to_str().unwrap();
+        sh(&d, &["switch", "-qc", "ade"]);
+        std::fs::write(d.join("b.txt"), "b\n").unwrap();
+        sh(&d, &["add", "."]);
+        sh(&d, &["commit", "-qm", "b"]);
+        sh(&d, &["switch", "-q", "main"]);
+        let head0 = read(p, &["rev-parse", "HEAD"]).await.unwrap();
+        merge(p, "ade", &MergeOpts { mode: "ff".into(), no_commit: true, ..Default::default() }).await.unwrap();
+        assert_eq!(status(p).await.unwrap().op_state.as_deref(), Some("merge"));
+        assert_eq!(read(p, &["rev-parse", "HEAD"]).await.unwrap(), head0, "HEAD no avanzó");
+        op_action(p, "abort").await.unwrap();
+        assert!(merge(p, "ade", &MergeOpts { mode: "ff-only".into(), no_commit: true, ..Default::default() }).await.is_err());
+
+        // Reword de un commit vacío.
+        sh(&d, &["commit", "-q", "--allow-empty", "-m", "vacío"]);
+        let plan = rebase_plan(p, "HEAD~1").await.unwrap();
+        let todo = vec![TodoItem { action: "reword".into(), hash: plan[0].hash.clone(), message: Some("vacío renombrado".into()) }];
+        rebase_interactive(p, "HEAD~1", &todo).await.unwrap();
+        assert_eq!(read(p, &["log", "-1", "--format=%s"]).await.unwrap().trim(), "vacío renombrado");
+
+        // Bisect que termina con solo commits omitidos.
+        for n in 0..3 {
+            std::fs::write(d.join("c.txt"), format!("{n}\n")).unwrap();
+            sh(&d, &["add", "."]);
+            sh(&d, &["commit", "-qm", &format!("c{n}")]);
+        }
+        bisect_start(p, "HEAD", "HEAD~3").await.unwrap();
+        assert!(bisect_state(p).await.unwrap().active);
+        let mut last = String::new();
+        for _ in 0..4 {
+            match bisect_mark(p, "skip").await {
+                Ok(o) => {
+                    last = o;
+                    if last.contains("Solo quedan commits omitidos") {
+                        break;
+                    }
+                }
+                Err(e) => panic!("skip: {e:#}"),
+            }
+        }
+        assert!(last.contains("Solo quedan commits omitidos"), "{last}");
+        op_action(p, "abort").await.ok();
+        sh(&d, &["bisect", "reset"]);
+        let _ = std::fs::remove_dir_all(&d);
+
+        // Conflicto de enlace simbólico: «mark» se acepta (no se buscan marcadores en enlaces)
+        // y el contenido de texto se rechaza.
+        let d = repo("p6link");
+        let p = d.to_str().unwrap();
+        std::os::unix::fs::symlink("t1", d.join("l")).unwrap();
+        sh(&d, &["add", "l"]);
+        sh(&d, &["commit", "-qm", "link"]);
+        sh(&d, &["switch", "-qc", "otra"]);
+        std::fs::remove_file(d.join("l")).unwrap();
+        std::os::unix::fs::symlink("t3", d.join("l")).unwrap();
+        sh(&d, &["commit", "-qam", "t3"]);
+        sh(&d, &["switch", "-q", "main"]);
+        std::fs::remove_file(d.join("l")).unwrap();
+        std::os::unix::fs::symlink("t2", d.join("l")).unwrap();
+        sh(&d, &["commit", "-qam", "t2"]);
+        assert!(merge(p, "otra", &MergeOpts::default()).await.is_err());
+        assert!(status(p).await.unwrap().files.iter().any(|f| f.path == "l" && f.kind == "U"));
+        assert!(resolve_conflict(p, "l", "content", Some("t9")).await.is_err());
+        resolve_conflict(p, "l", "mark", None).await.unwrap();
+        op_action(p, "continue").await.unwrap();
+        assert!(status(p).await.unwrap().op_state.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+
+        // Conflicto de submódulo (gitlink): elegir un lado actualiza el puntero.
+        let d = repo("p6sub");
+        let p = d.to_str().unwrap();
+        let c = |n: &str| {
+            sh(&d, &["commit", "-q", "--allow-empty", "-m", n]);
+            String::from_utf8(StdCommand::new("git").arg("-C").arg(&d).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap().trim().to_string()
+        };
+        let (s1, s2, s3) = (c("s1"), c("s2"), c("s3"));
+        sh(&d, &["update-index", "--add", "--cacheinfo", &format!("160000,{s1},sub")]);
+        sh(&d, &["commit", "-qm", "sub s1"]);
+        sh(&d, &["switch", "-qc", "otra"]);
+        sh(&d, &["update-index", "--cacheinfo", &format!("160000,{s3},sub")]);
+        sh(&d, &["commit", "-qm", "sub s3"]);
+        sh(&d, &["switch", "-q", "main"]);
+        sh(&d, &["update-index", "--cacheinfo", &format!("160000,{s2},sub")]);
+        sh(&d, &["commit", "-qm", "sub s2"]);
+        assert!(merge(p, "otra", &MergeOpts::default()).await.is_err());
+        let cf = conflict_file(p, "sub").await.unwrap();
+        assert!(cf.submodule);
+        resolve_conflict(p, "sub", "theirs", None).await.unwrap();
+        op_action(p, "continue").await.unwrap();
+        let tree = read(p, &["ls-tree", "HEAD", "sub"]).await.unwrap();
+        assert!(tree.contains(&s3), "{tree}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn composer_keeps_unassigned_untrack() {
+        let d = repo("composeuntrack");
+        let p = d.to_str().unwrap();
+        std::fs::write(d.join("keep.txt"), "k\n").unwrap();
+        sh(&d, &["add", "keep.txt"]);
+        sh(&d, &["commit", "-qm", "keep"]);
+        sh(&d, &["rm", "-q", "--cached", "keep.txt"]);
+        std::fs::write(d.join("a.txt"), "otro\n").unwrap();
+        let u = compose::units(p).await.unwrap();
+        let keep = u.units.iter().find(|x| x.file == "keep.txt").unwrap();
+        assert_eq!(keep.label, "dejar de seguir (sigue en disco)");
+        assert_eq!(u.units.iter().filter(|x| x.file == "keep.txt").count(), 1);
+        let a = u.units.iter().find(|x| x.file == "a.txt").unwrap().id.clone();
+        compose::apply(p, &u.fingerprint, &[compose::Group { message: "a".into(), units: vec![a] }]).await.unwrap();
+        // keep.txt sigue fuera del índice (no se pierde el «dejar de seguir»).
+        let st = read(p, &["status", "--porcelain"]).await.unwrap();
+        assert!(st.contains("D  keep.txt"), "{st}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

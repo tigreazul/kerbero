@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeftRight } from 'lucide-react'
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { ChangedFile, LogEntry, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { useDiffPrefs } from '../lib/diff'
@@ -129,13 +129,28 @@ function RevField({
   )
 }
 
-export default function GitCompare({ p, a: initA, b: initB }: { p: Project; a?: string; b?: string }) {
+export default function GitCompare({
+  p,
+  a: initA,
+  b: initB,
+  file,
+  line
+}: {
+  p: Project
+  a?: string
+  b?: string
+  /** Archivo a seleccionar al abrir (p. ej. un hallazgo de la revisión con IA). */
+  file?: string
+  /** Línea del lado nuevo de `file` a la que saltar en el diff. */
+  line?: number | null
+}) {
   const prefs = useDiffPrefs()
   const listId = `git-compare-revs-${p.id}`
   const [aIn, setAIn] = useState(initA ?? '')
   const [bIn, setBIn] = useState(initB ?? '')
   const [range, setRange] = useState<Range | null>(initA ? { a: initA, b: initB ?? '' } : null)
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(file ?? null)
+  const [focus, setFocus] = useState<{ file: string; line: number | null } | null>(file ? { file, line: line ?? null } : null)
 
   // Al cambiar de proyecto, la comparación anterior deja de tener sentido.
   useEffect(() => {
@@ -146,16 +161,17 @@ export default function GitCompare({ p, a: initA, b: initB }: { p: Project; a?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.id])
 
-  // «Comparar con…» del historial: actualiza los campos y compara solo.
+  // «Comparar con…» del historial (o un hallazgo de revisión): actualiza los campos y compara solo.
   useEffect(() => {
     if (initA === undefined && initB === undefined) return
     setAIn(initA ?? '')
     setBIn(initB ?? '')
     if (initA?.trim()) {
       setRange({ a: initA.trim(), b: (initB ?? '').trim() })
-      setPicked(null)
+      setPicked(file ?? null)
+      setFocus(file ? { file, line: line ?? null } : null)
     }
-  }, [initA, initB])
+  }, [initA, initB, file, line])
 
   // Sugerencias: ramas locales, HEAD y refs del historial reciente.
   const branches = useQuery({
@@ -189,6 +205,7 @@ export default function GitCompare({ p, a: initA, b: initB }: { p: Project; a?: 
     if (!a.trim()) return
     setRange({ a: a.trim(), b: b.trim() })
     setPicked(null)
+    setFocus(null)
   }
 
   const files = useQuery({
@@ -241,6 +258,13 @@ export default function GitCompare({ p, a: initA, b: initB }: { p: Project; a?: 
     const rows = e.currentTarget.closest('[data-compare-list]')?.querySelectorAll<HTMLButtonElement>('[data-compare-row]')
     rows?.[i + (e.key === 'ArrowDown' ? 1 : -1)]?.focus()
   }
+
+  // El archivo enfocado se lleva a la vista en la lista cuando esta carga.
+  const listRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!focus || picked !== focus.file || !files.data) return
+    listRef.current?.querySelector<HTMLElement>('[data-compare-row][aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }, [focus, picked, files.data])
 
   const bLabel = range ? range.b || 'Cambios locales' : ''
 
@@ -332,7 +356,7 @@ export default function GitCompare({ p, a: initA, b: initB }: { p: Project; a?: 
                 )}
               </div>
             </div>
-            <div data-compare-list className="min-h-0 flex-1 overflow-auto py-1">
+            <div ref={listRef} data-compare-list className="min-h-0 flex-1 overflow-auto py-1">
               {!files.isLoading && list.length === 0 && (
                 <div className="px-3 py-4 text-[12.5px] text-muted">Sin diferencias entre las dos revisiones</div>
               )}
@@ -352,6 +376,7 @@ export default function GitCompare({ p, a: initA, b: initB }: { p: Project; a?: 
                 title={`${range.a} → ${bLabel}`}
                 path={pickedFile.path}
                 emptyText={pickedFile.binary ? 'Archivo binario: sin diff de texto' : 'Sin diferencias de texto'}
+                focusLine={focus && focus.file === pickedFile.path ? focus.line : null}
               />
             ) : (
               <div className="flex h-full items-center justify-center p-6 text-[13px] text-muted">Elige un archivo para ver sus cambios</div>

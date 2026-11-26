@@ -21,6 +21,7 @@ pub fn label(method: &str) -> Option<&'static str> {
         "git.switch" | "git.checkoutRemote" => "cambio de rama",
         "git.branchDelete" => "borrado de rama",
         "git.discard" => "descarte de cambios",
+        "git.composeApply" => "commits del Composer",
         _ => return None,
     })
 }
@@ -34,6 +35,11 @@ enum Mode {
     Mixed,
     /// Rama, índice y árbol, conservando cambios locales que no choquen (merge, rebase…).
     Keep,
+    /// Solo la rama y el índice previo desde la copia (Commit Composer): el árbol no cambia.
+    SoftIndex,
+    /// Rehacer el Composer: rama e índice a los commits compuestos; conserva la copia para
+    /// que el siguiente deshacer vuelva a restaurar el índice.
+    MixedRedo,
 }
 
 #[derive(Clone, Debug)]
@@ -97,7 +103,7 @@ pub async fn before(path: &str, method: &str, p: &Value) -> Before {
     };
     // Copia de lo que se va a perder: descartes y reset --hard.
     let hard = method == "git.reset" && p.get("mode").and_then(Value::as_str) == Some("hard");
-    let snapshot = if method == "git.discard" || hard {
+    let snapshot = if method == "git.discard" || hard || method == "git.composeApply" {
         git::refs::snapshot_commit(path, "kerbero: antes de descartar").await.ok().flatten()
     } else {
         None
@@ -133,6 +139,8 @@ pub async fn record(path: &str, method: &str, p: &Value, b: Before) {
         _ => match (b.head, after_head) {
             (Some(f), Some(t)) if f != t && b.branch == after_branch => {
                 let mode = match (method, p.get("mode").and_then(Value::as_str)) {
+                    // Deshacer el Composer vuelve a la rama y al índice de antes, sin tocar el árbol.
+                    ("git.composeApply", _) => Mode::SoftIndex,
                     ("git.commit" | "git.commitIndex", _) | ("git.reset", Some("soft")) => Mode::Soft,
                     ("git.reset", Some("mixed")) => Mode::Mixed,
                     _ => Mode::Keep,
@@ -252,16 +260,30 @@ async fn invert(path: &str, a: &Action) -> Result<Option<Action>> {
         Action::Move { from, to, branch, mode, snapshot } => {
             match mode {
                 Mode::Soft => write(path, &["reset", "--soft", from]).await?,
-                Mode::Mixed => write(path, &["reset", "--mixed", "-q", from]).await?,
+                Mode::SoftIndex => {
+                    let out = write(path, &["reset", "--soft", from]).await?;
+                    if let Some(snap) = snapshot {
+                        // ^2 de la copia tipo stash = el índice tal como estaba.
+                        write(path, &["read-tree", &format!("{snap}^2")]).await?;
+                    }
+                    out
+                }
+                Mode::Mixed | Mode::MixedRedo => write(path, &["reset", "--mixed", "-q", from]).await?,
                 Mode::Keep => write(path, &["reset", "--keep", from])
                     .await
                     .map_err(|e| anyhow!("no se pudo volver atrás sin tocar tus cambios: {e:#}"))?,
             };
             // reset --hard: también vuelven los cambios sin commitear que borró.
-            if let Some(snap) = snapshot {
+            if let (Some(snap), false) = (snapshot, matches!(mode, Mode::SoftIndex | Mode::MixedRedo)) {
                 write(path, &["stash", "apply", snap]).await.map_err(|e| anyhow!("la rama volvió, pero no se pudieron recuperar los cambios sin commitear: {e:#}"))?;
             }
-            Ok(Some(Action::Move { from: to.clone(), to: from.clone(), branch: branch.clone(), mode: *mode, snapshot: None }))
+            // El Composer alterna SoftIndex ↔ MixedRedo y conserva su copia del índice.
+            let (back, snap) = match mode {
+                Mode::SoftIndex => (Mode::MixedRedo, snapshot.clone()),
+                Mode::MixedRedo => (Mode::SoftIndex, snapshot.clone()),
+                m => (*m, None),
+            };
+            Ok(Some(Action::Move { from: to.clone(), to: from.clone(), branch: branch.clone(), mode: back, snapshot: snap }))
         }
         Action::Switch { from, from_head, to, to_head } => {
             match from {

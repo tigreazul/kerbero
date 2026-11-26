@@ -518,7 +518,8 @@ pub async fn bisect_mark(path: &str, mark: &str) -> Result<String> {
     let out = match write(path, &["bisect", term]).await {
         Ok(o) => o,
         // Solo quedan commits omitidos: git sale con 2, pero es un final válido.
-        Err(e) if e.to_string().contains("only skipped commits left") => {
+        // git: «There are only 'skip'ped commits left to test … We cannot bisect more!».
+        Err(e) if { let m = e.to_string(); m.contains("'skip'ped commits left") || m.contains("only skipped commits left") || m.contains("cannot bisect more") } => {
             let msg = e.to_string();
             let cands: Vec<&str> = msg.lines().filter(|l| l.len() >= 40 && l.chars().take(40).all(|c| c.is_ascii_hexdigit())).collect();
             return Ok(format!(

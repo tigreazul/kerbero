@@ -18,6 +18,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Branch, GitActivity, GitRemote, Project, Refs, StaleBranch, Tag } from '@shared/types'
 import { errText, fmtAgo, fmtDate, rpc } from '../lib/api'
+import AiExplainDialog from './AiExplainDialog'
 import type { RunGit } from './GitToolbar'
 import { Button, SectionLabel } from './ui'
 
@@ -345,8 +346,10 @@ function LocalRow({
   onTagAt,
   onDelete,
   onMerge,
-  onRebase
+  onRebase,
+  onExplain
 }: {
+  onExplain: () => void
   onMerge?: () => void
   onRebase?: (mode: 'rebase' | 'onto') => void
   b: Branch
@@ -528,6 +531,9 @@ function LocalRow({
               Mover commits encima de esta (--onto)…
             </MenuItem>
           )}
+          <MenuItem hint="Resumen de sus commits respecto a la base" onClick={act(onExplain)}>
+            Explicar rama con IA
+          </MenuItem>
           <MenuItem hint={`${short(b.hash)} · ${b.subject}`} onClick={act(onShowCommit)}>
             Ver último commit
           </MenuItem>
@@ -559,8 +565,10 @@ function RemoteRow({
   onShowCommit,
   onDelete,
   onMerge,
-  onRebase
+  onRebase,
+  onExplain
 }: {
+  onExplain: () => void
   onMerge?: () => void
   onRebase?: (mode: 'rebase' | 'onto') => void
   b: Branch
@@ -626,6 +634,9 @@ function RemoteRow({
               Rebase de la actual sobre esta…
             </MenuItem>
           )}
+          <MenuItem hint="Resumen de sus commits respecto a la base" onClick={act(onExplain)}>
+            Explicar rama con IA
+          </MenuItem>
           <MenuItem hint={`${short(b.hash)} · ${b.subject}`} onClick={act(onShowCommit)}>
             Ver commit
           </MenuItem>
@@ -928,6 +939,7 @@ export default function GitBranches({ p, run, busy, onShowCommit, onCompare, onM
   const [tagForm, setTagForm] = useState<{ rev: string; n: number } | null>(null)
   const [deleteError, setDeleteError] = useState<{ name: string; text: string } | null>(null)
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [explain, setExplain] = useState<string | null>(null)
   const sawBusy = useRef(false)
 
   const data = refs.data
@@ -1122,6 +1134,7 @@ export default function GitBranches({ p, run, busy, onShowCommit, onCompare, onM
       onBranchFrom={() => setBranchForm({ from: b.name, n: Date.now() })}
       onTagAt={() => setTagForm({ rev: b.name, n: Date.now() })}
       onDelete={() => void deleteLocal(b)}
+      onExplain={() => setExplain(b.name)}
       onMerge={onMerge && (() => onMerge(b.name))}
       onRebase={onRebase && ((m) => onRebase(b.name, m))}
     />
@@ -1142,6 +1155,7 @@ export default function GitBranches({ p, run, busy, onShowCommit, onCompare, onM
       onCompare={() => (current ? onCompare(b.name, current) : onCompare(b.name))}
       onShowCommit={() => onShowCommit(b.hash)}
       onDelete={() => void deleteRemote(b)}
+      onExplain={() => setExplain(b.name)}
       onMerge={onMerge && (() => onMerge(b.name))}
       onRebase={onRebase && ((m) => onRebase(b.name, m))}
     />
@@ -1304,6 +1318,7 @@ export default function GitBranches({ p, run, busy, onShowCommit, onCompare, onM
           </div>
         )}
       </div>
+      {explain && <AiExplainDialog p={p} target={{ kind: 'branch', head: explain }} onClose={() => setExplain(null)} />}
     </div>
   )
 }

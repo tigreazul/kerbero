@@ -28,7 +28,12 @@ export interface DiffViewerProps {
   onApply?: (patch: string, mode: ApplyMode, label: string) => void
   busy?: boolean
   emptyText?: string
+  /** Línea del lado nuevo a la que saltar y resaltar brevemente (p. ej. un hallazgo de revisión). */
+  focusLine?: number | null
 }
+
+/** Resaltado temporal de la fila enfocada con `focusLine`. */
+const FLASH = 'outline-2 -outline-offset-2 outline-warn bg-warn/15'
 
 /** Filas que se pintan de una vez; el resto, con «Mostrar más». */
 const CHUNK = 3000
@@ -362,6 +367,7 @@ const UnifiedRow = memo(function UnifiedRow({
   selected,
   enabled,
   current,
+  flash,
   ctx
 }: {
   idx: number
@@ -373,6 +379,7 @@ const UnifiedRow = memo(function UnifiedRow({
   selected: boolean
   enabled: boolean
   current: boolean
+  flash?: boolean
   ctx: CellCtx
 }) {
   const k = key(f, h, l)
@@ -381,7 +388,7 @@ const UnifiedRow = memo(function UnifiedRow({
   return (
     <div
       data-row={idx}
-      className={`group/row col-span-full grid grid-cols-subgrid ${selected ? 'shadow-[inset_3px_0_0_var(--color-link)]' : ''}`}
+      className={`group/row col-span-full grid grid-cols-subgrid ${selected ? 'shadow-[inset_3px_0_0_var(--color-link)]' : ''} ${flash ? FLASH : ''}`}
     >
       <Gutter k={k} line={line} selected={selected} ctx={ctx} enabled={enabled} />
       <LineNo n={line.oldNo} line={line} onClick={click} />
@@ -405,6 +412,7 @@ const SplitRow = memo(function SplitRow({
   selB,
   enabled,
   current,
+  flash,
   ctx
 }: {
   idx: number
@@ -420,6 +428,7 @@ const SplitRow = memo(function SplitRow({
   selB: boolean
   enabled: boolean
   current: boolean
+  flash?: boolean
   ctx: CellCtx
 }) {
   const ka = key(f, h, a)
@@ -428,7 +437,7 @@ const SplitRow = memo(function SplitRow({
   const canA = ctx.selectable && enabled && la?.kind === 'del'
   const canB = ctx.selectable && enabled && lb?.kind === 'add'
   return (
-    <div data-row={idx} className="col-span-full grid grid-cols-subgrid">
+    <div data-row={idx} className={`col-span-full grid grid-cols-subgrid ${flash ? FLASH : ''}`}>
       <div className={`group/row col-span-3 grid grid-cols-subgrid ${selA ? 'shadow-[inset_3px_0_0_var(--color-link)]' : ''}`}>
         <Gutter k={ka} line={la} selected={selA} ctx={ctx} enabled={enabled} />
         <LineNo n={la?.oldNo ?? null} line={la} onClick={canA ? (e) => ctx.onToggle(ka, e.shiftKey) : undefined} />
@@ -595,7 +604,8 @@ export default function DiffViewer({
   actions = null,
   onApply,
   busy = false,
-  emptyText = 'Sin diferencias'
+  emptyText = 'Sin diferencias',
+  focusLine = null
 }: DiffViewerProps) {
   const prefs = useDiffPrefs()
   const files = useMemo(() => parseDiff(text), [text])
@@ -708,6 +718,39 @@ export default function DiffViewer({
       pending.current = null
     }
   })
+
+  // Salto a `focusLine`: la fila cuya línea nueva coincide o, si no está en el diff, la más cercana.
+  const focusRow = useMemo(() => {
+    if (focusLine == null) return -1
+    let best = -1
+    let dist = Infinity
+    rows.forEach((r, i) => {
+      const L = r.t === 'line' || r.t === 'split' ? files[r.f]!.hunks[r.h]!.lines : null
+      const no = r.t === 'line' ? L![r.l]!.newNo : r.t === 'split' ? (L![r.b]?.newNo ?? null) : null
+      if (no == null) return
+      const d = Math.abs(no - focusLine)
+      if (d < dist) {
+        dist = d
+        best = i
+      }
+    })
+    return best
+  }, [focusLine, rows, files])
+  const [flash, setFlash] = useState<number | null>(null)
+  const focused = useRef<string | null>(null)
+  useEffect(() => {
+    if (focusRow < 0) return
+    const k = `${focusLine}|${prefs.split}|${text}`
+    if (focused.current === k) return
+    focused.current = k
+    scrollToRow(focusRow)
+    setFlash(focusRow)
+  }, [focusRow, focusLine, prefs.split, text, scrollToRow])
+  useEffect(() => {
+    if (flash == null) return
+    const t = window.setTimeout(() => setFlash(null), 1800)
+    return () => window.clearTimeout(t)
+  }, [flash])
 
   const stepMatch = (d: number): void => {
     if (!matches.length) return
@@ -864,6 +907,7 @@ export default function DiffViewer({
             selected={sel.has(key(r.f, r.h, r.l))}
             enabled={hunkOk[r.f]![r.h]!}
             current={i === curRow}
+            flash={i === flash}
             ctx={fileCtx[r.f]!}
           />
         )
@@ -886,6 +930,7 @@ export default function DiffViewer({
             selB={sel.has(key(r.f, r.h, r.b))}
             enabled={hunkOk[r.f]![r.h]!}
             current={i === curRow}
+            flash={i === flash}
             ctx={fileCtx[r.f]!}
           />
         )

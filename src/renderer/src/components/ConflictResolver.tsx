@@ -298,8 +298,12 @@ function TextView({
 }: Omit<Props, 'file'> & { c: ConflictFile; toast: (text: string, kind?: 'ok' | 'error') => void }) {
   // Se edita con saltos \n; si el archivo usa CRLF, se restaura al guardar.
   const raw = c.worktree ?? c.ours ?? ''
-  const crlf = raw.includes('\r\n')
-  const disk = crlf ? raw.replace(/\r\n/g, '\n') : raw
+  // Finales de línea al guardar: los del archivo en disco si son uniformes (ya filtrados por
+  // eol/autocrlf); si están mezclados (un lado LF y otro CRLF), los de tu versión (ours).
+  const nl = (raw.match(/\n/g) ?? []).length
+  const crnl = (raw.match(/\r\n/g) ?? []).length
+  const crlf = crnl === 0 ? false : crnl === nl ? true : (c.ours ?? '').includes('\r\n')
+  const disk = raw.replace(/\r\n/g, '\n')
   const [text, setText] = useState(disk)
   const textRef = useRef(text)
   textRef.current = text

@@ -44,6 +44,17 @@ fn write_mcp_config(ctx: &Ctx, message: i64, config: &Value) -> Result<std::path
 pub struct AgentManager {
     /// sesión → (pid del grupo de procesos, detenido por el usuario)
     running: Mutex<HashMap<i64, (u32, bool)>>,
+    /// Sesiones con algo en marcha que no es un turno (arrancar un turno, fusionar o descartar
+    /// su rama aislada): dos de estas cosas a la vez sobre la misma sesión no se permiten.
+    reserved: Mutex<std::collections::HashSet<i64>>,
+}
+
+/// Mientras vive, la sesión está reservada (ver `AgentManager::reserve`).
+pub struct Reservation<'a>(&'a AgentManager, i64);
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0.reserved.lock().unwrap().remove(&self.1);
+    }
 }
 
 fn kill_group(pid: u32) {
@@ -53,6 +64,19 @@ fn kill_group(pid: u32) {
 impl AgentManager {
     pub fn is_running(&self, session: i64) -> bool {
         self.running.lock().unwrap().contains_key(&session)
+    }
+
+    /// Reserva la sesión si no hay un turno en curso ni otra acción sobre ella.
+    pub fn reserve(&self, session: i64) -> Result<Reservation<'_>> {
+        let running = self.running.lock().unwrap();
+        if running.contains_key(&session) {
+            bail!("el agente todavía está trabajando en esta sesión: detenlo primero");
+        }
+        if !self.reserved.lock().unwrap().insert(session) {
+            bail!("ya hay otra acción en curso sobre esta sesión");
+        }
+        drop(running);
+        Ok(Reservation(self, session))
     }
 
     pub fn running_ids(&self) -> Vec<i64> {
@@ -83,6 +107,9 @@ pub struct Session {
     pub title: String,
     pub can_edit: bool,
     pub updated_at: i64,
+    /// Sesión aislada: active | merged | discarded (None: trabaja en el proyecto).
+    pub iso_state: Option<String>,
+    pub branch: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -102,12 +129,13 @@ pub async fn recover(ctx: &Ctx) -> Result<()> {
         .execute(&ctx.pool)
         .await?;
     sweep_run_dir(ctx);
+    crate::agentiso::sweep(ctx).await;
     Ok(())
 }
 
 pub async fn sessions(ctx: &Ctx) -> Result<Value> {
     let rows: Vec<Session> = sqlx::query_as(
-        "SELECT s.id, s.project_id, s.title, s.can_edit, s.updated_at FROM agent_sessions s
+        "SELECT s.id, s.project_id, s.title, s.can_edit, s.updated_at, s.iso_state, s.branch FROM agent_sessions s
          JOIN projects p ON p.id = s.project_id WHERE p.hidden = 0 ORDER BY s.updated_at DESC",
     )
     .fetch_all(&ctx.pool)
@@ -136,7 +164,17 @@ pub async fn messages(ctx: &Ctx, session: i64) -> Result<Value> {
 }
 
 pub async fn delete_session(ctx: &Ctx, session: i64) -> Result<()> {
-    ctx.agents.stop(session);
+    // Reservada hasta el DELETE: nadie arranca un turno ni fusiona mientras se borra.
+    let _r = ctx.agents.reserve(session)?;
+    // Sesión aislada activa: se descartan su rama y su worktree (queda un respaldo de la rama).
+    let s = crate::agentiso::get(ctx, session).await?;
+    if s.iso_state.as_deref() == Some("active") {
+        let p = db::get_project(&ctx.pool, s.project_id).await?;
+        if std::path::Path::new(&p.path).is_dir() {
+            Box::pin(crate::agentiso::discard_reserved(ctx, session, &p.path)).await?;
+        }
+        // Sin el repo del proyecto, el barrido del arranque quita el worktree que quede.
+    }
     sqlx::query("DELETE FROM agent_sessions WHERE id = ?").bind(session).execute(&ctx.pool).await?;
     Ok(())
 }
@@ -167,6 +205,10 @@ pub struct SendArgs {
     pub text: String,
     pub can_edit: bool,
     pub model: Option<String>,
+    /// Sesión nueva en una rama y un worktree propios.
+    pub isolated: bool,
+    /// Adjunta al mensaje el contexto git del repo (rama, estado, commits, diff).
+    pub git_context: bool,
 }
 
 /// Registra el turno y lo ejecuta en segundo plano. Devuelve de inmediato los ids.
@@ -175,14 +217,13 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
     if text.is_empty() {
         bail!("escribe una instrucción");
     }
-    // Antes de dejar que el agente edite: copia de los cambios sin commitear en la lista de
-    // stash (sin tocar el árbol), para poder volver a este punto.
-    if a.can_edit && crate::gitbg::prefs(ctx).await.snapshot_before_agent {
-        let msg = format!("kerbero: antes del agente {}", crate::fmt_local_time());
-        // Sin esperar a un fetch o push en curso; si no se pudo, se avisa y el agente sigue.
-        if let Err(e) = crate::git::refs::stash_snapshot(&a.path, &msg, false).await {
-            ctx.emit("app.warning", json!({ "message": format!("No se guardó la copia de tus cambios antes del agente: {e:#}") }));
-        }
+    if a.isolated && a.session.is_some() {
+        bail!("el aislamiento se elige al crear la sesión");
+    }
+    let mut a = a;
+    if a.isolated {
+        // En su propia rama el agente siempre puede editar: para eso se aísla.
+        a.can_edit = true;
     }
     if let Some(m) = &a.model {
         if !m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c)) {
@@ -190,11 +231,14 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
         }
     }
     let t = now();
+    // Entre aquí y el arranque del proceso nadie puede fusionar o descartar la rama aislada.
+    let reservation;
     let (session, cli_session): (i64, Option<String>) = match a.session {
         Some(id) => {
             if ctx.agents.is_running(id) {
                 bail!("el agente todavía está respondiendo en esta sesión");
             }
+            reservation = Some(ctx.agents.reserve(id)?);
             let row: Option<(i64, Option<String>)> =
                 sqlx::query_as("SELECT project_id, cli_session_id FROM agent_sessions WHERE id = ?")
                     .bind(id)
@@ -224,8 +268,33 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
             .execute(&ctx.pool)
             .await?
             .last_insert_rowid();
+            reservation = Some(ctx.agents.reserve(id)?);
+            if a.isolated {
+                if let Err(e) = Box::pin(crate::agentiso::create(ctx, id, &a.path, &title_from(&text))).await {
+                    let _ = sqlx::query("DELETE FROM agent_sessions WHERE id = ?").bind(id).execute(&ctx.pool).await;
+                    bail!("no se pudo crear la rama aislada del agente: {e:#}");
+                }
+            }
             (id, None)
         }
+    };
+    // Carpeta del turno: el worktree propio de una sesión aislada, o la del proyecto.
+    let iso_dir = Box::pin(crate::agentiso::turn_dir(ctx, session)).await?;
+    let cwd = iso_dir.clone().unwrap_or_else(|| a.path.clone());
+    // Antes de dejar que el agente edite el proyecto: copia de los cambios sin commitear en la
+    // lista de stash (sin tocar el árbol). En una sesión aislada no hace falta: no lo toca.
+    if a.can_edit && iso_dir.is_none() && crate::gitbg::prefs(ctx).await.snapshot_before_agent {
+        let msg = format!("kerbero: antes del agente {}", crate::fmt_local_time());
+        // Sin esperar a un fetch o push en curso; si no se pudo, se avisa y el agente sigue.
+        if let Err(e) = Box::pin(crate::git::refs::stash_snapshot(&a.path, &msg, false)).await {
+            ctx.emit("app.warning", json!({ "message": format!("No se guardó la copia de tus cambios antes del agente: {e:#}") }));
+        }
+    }
+    // Contexto git opcional: va a la CLI, pero en el historial queda solo lo que escribió el usuario.
+    let stdin_text = if a.git_context && git::repo_paths(&cwd).await.is_some() {
+        format!("{}{text}", Box::pin(git::aictx::agent_context(&cwd, 20_000)).await)
+    } else {
+        text.clone()
     };
     sqlx::query("INSERT INTO agent_messages (session_id, role, content, created_at) VALUES (?, 'user', ?, ?)")
         .bind(session)
@@ -273,7 +342,7 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
     if let Some(cli) = &cli_session {
         cmd.args(["--resume", cli]);
     }
-    cmd.current_dir(&a.path)
+    cmd.current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -299,11 +368,12 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
     };
     let pid = child.id().unwrap_or(0);
     ctx.agents.running.lock().unwrap().insert(session, (pid, false));
+    drop(reservation);
 
     let ctx2 = ctx.clone();
     tokio::spawn(async move {
         if let Some(mut si) = child.stdin.take() {
-            let _ = si.write_all(text.as_bytes()).await;
+            let _ = si.write_all(stdin_text.as_bytes()).await;
             let _ = si.shutdown().await;
         }
         let mut stderr = child.stderr.take();
@@ -374,7 +444,7 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
                                     "id": b["id"].as_str().unwrap_or(""),
                                     "failed": false,
                                     "name": b["name"].as_str().unwrap_or("?"),
-                                    "detail": tool_detail(&b["input"], &a.path),
+                                    "detail": tool_detail(&b["input"], &cwd),
                                 });
                                 ctx2.emit("agent.tool", json!({ "sessionId": session, "messageId": message, "tool": tool }));
                                 tools.push(tool);
@@ -426,6 +496,23 @@ pub async fn send(ctx: &Arc<Ctx>, a: SendArgs) -> Result<Value> {
         let status = child.wait().await;
         if let Some(f) = &mcp_file {
             let _ = std::fs::remove_file(f);
+        }
+        // Sesión aislada: lo que cambió en el turno queda como commit en la rama del agente.
+        if let Some(dir) = &iso_dir {
+            let msg = format!("agente: {}", title_from(&text));
+            match Box::pin(crate::agentiso::commit_turn(dir, &msg)).await {
+                Ok(true) => {
+                    let note = "\n\n[Cambios guardados en la rama aislada del agente]";
+                    acc.push_str(note);
+                    emit_delta(note);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    let note = format!("\n\n[No se pudieron commitear los cambios en la rama aislada: {e:#}]");
+                    acc.push_str(&note);
+                    emit_delta(&note);
+                }
+            }
         }
         let stderr = err_task.await.unwrap_or_default();
         let stopped = ctx2.agents.running.lock().unwrap().remove(&session).map(|e| e.1).unwrap_or(false);

@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Split } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { CommitInfo, CommitOpts, FileChange, GitStatus, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { useAgentSessions, usePatchProject, useProvider } from '../lib/queries'
 import { useStore } from '../lib/store'
+import CommitComposer from './CommitComposer'
 import { fmtSize } from './GitChanges'
 import { GitIdentityLine } from './GitRemotes'
 import type { RunGit } from './GitToolbar'
@@ -42,6 +44,7 @@ export default function GitCommitBox({
   const [showRecent, setShowRecent] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
+  const [composing, setComposing] = useState(false)
   const area = useRef<HTMLTextAreaElement>(null)
 
   // Co-autor «Claude» marcado de entrada si el agente pudo editar el proyecto desde el último commit.
@@ -270,6 +273,18 @@ export default function GitCommitBox({
           y push
         </Button>
       </div>
+      {pending > 0 && (
+        <Button
+          size="sm"
+          className="justify-center"
+          disabled={busy || !!op}
+          title={op ? 'Termina primero la operación en curso' : 'Repartir los cambios sin commitear en varios commits'}
+          onClick={() => setComposing(true)}
+        >
+          <Split size={13} aria-hidden /> Dividir en commits…
+        </Button>
+      )}
+      {composing && <CommitComposer p={p} run={run} busy={busy} onClose={() => setComposing(false)} />}
       <GitIdentityLine p={p} busy={busy} run={run} />
     </div>
   )

@@ -159,6 +159,9 @@ export interface AgentSession {
   title: string
   canEdit: boolean
   updatedAt: number
+  /** Sesión aislada en su propia rama: active | merged | discarded (null: trabaja en el proyecto). */
+  isoState: 'active' | 'merged' | 'discarded' | null
+  branch: string | null
 }
 
 export interface AgentTool {
@@ -514,4 +517,89 @@ export interface BisectState {
 export interface UndoInfo {
   undo: string | null
   redo: string | null
+}
+
+// ── Fase 7: IA y agente sobre git ─────────────────────────────────────
+
+/** Rango de una rama para explicar, revisar o describir un PR. */
+export interface AiRange {
+  base: string
+  head: string
+  mergeBase: string
+  commits: number
+}
+
+export interface AiExplain {
+  text: string
+  range?: AiRange
+}
+
+export interface ReviewFinding {
+  file: string
+  /** Línea del archivo nuevo dentro del diff; null = hallazgo del archivo. */
+  line: number | null
+  severity: 'alta' | 'media' | 'baja'
+  note: string
+}
+
+export interface AiReview {
+  range: AiRange
+  summary: string
+  findings: ReviewFinding[]
+  /** Archivos que no entraron en la revisión por tamaño. */
+  dropped: string[]
+}
+
+export interface AiPrText {
+  title: string
+  body: string
+  range: AiRange
+  /** Página de comparación del hosting para abrir el PR (null si no se reconoce). */
+  url: string | null
+}
+
+export interface ComposeUnit {
+  id: string
+  file: string
+  kind: 'hunk' | 'file'
+  /** Cabecera del hunk (@@ …) o qué le pasa al archivo. */
+  label: string
+  added: number
+  removed: number
+  preview: string
+}
+
+export interface ComposeGroup {
+  message: string
+  units: string[]
+}
+
+export interface ComposeUnits {
+  fingerprint: string
+  units: ComposeUnit[]
+  /** Cambios que no se incluyen (submódulos, repos anidados). */
+  excluded: string[]
+}
+
+export interface ComposePlan extends ComposeUnits {
+  commits: ComposeGroup[]
+}
+
+export interface AgentIsolation {
+  sessionId: number
+  state: 'active' | 'merged' | 'discarded'
+  branch: string
+  worktree: string
+  exists: boolean
+  baseSha: string
+  baseBranch: string | null
+  /** Rama actual del proyecto (donde se fusionaría). */
+  targetBranch: string | null
+  commits: number
+  files: ChangedFile[]
+  /** Cambios del agente aún sin commitear en su worktree. */
+  pending: number
+  merged: boolean
+  /** Hay un merge de esta rama en curso en el proyecto (conflictos por resolver). */
+  merging: boolean
 }

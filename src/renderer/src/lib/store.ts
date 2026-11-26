@@ -43,6 +43,8 @@ interface State {
   /** Sesión de agente abierta por proyecto (null = nueva sesión). */
   agentSession: Record<number, number | null>
   agentModel: string
+  /** Adjuntar contexto git a cada mensaje del agente, por proyecto. */
+  agentGitContext: Record<number, boolean>
   theme: Theme
   sidebarCollapsed: boolean
   panelCollapsed: boolean
@@ -77,6 +79,7 @@ export const useStore = create<State>()(
       activeSession: {},
       agentSession: {},
       agentModel: '',
+      agentGitContext: {},
       theme: 'system',
       sidebarCollapsed: false,
       panelCollapsed: false,
@@ -108,6 +111,7 @@ export const useStore = create<State>()(
         ollamaModel: s.ollamaModel,
         agentSession: s.agentSession,
         agentModel: s.agentModel,
+        agentGitContext: s.agentGitContext,
         theme: s.theme,
         sidebarCollapsed: s.sidebarCollapsed,
         panelCollapsed: s.panelCollapsed,
