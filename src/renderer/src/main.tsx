@@ -3,10 +3,11 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { queryClient } from './lib/qc'
-import { applyTheme, storedTheme } from './lib/theme'
+import { applyDiffColors, applyTheme, storedDiffColors, storedTheme } from './lib/theme'
 import './index.css'
 
 applyTheme(storedTheme())
+applyDiffColors(storedDiffColors())
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

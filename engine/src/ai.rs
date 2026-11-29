@@ -207,7 +207,8 @@ pub async fn commit_message(provider: &str, model: Option<&str>, diff: &str, pro
         }
         other => bail!("proveedor desconocido: {other}"),
     };
-    let msg = tidy(&raw);
+    // La IA no firma sus propuestas: sin co-autoría ni «Generated with».
+    let msg = crate::git::work::strip_ai_coauthors(&tidy(&raw));
     if msg.is_empty() {
         bail!("el proveedor devolvió una respuesta vacía");
     }

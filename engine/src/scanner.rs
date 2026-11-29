@@ -1,7 +1,7 @@
 //! Descubre proyectos bajo las carpetas raíz. Solo lectura sobre el disco.
 
 use crate::{db, git, Ctx};
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -327,7 +327,11 @@ async fn store(ctx: &Arc<Ctx>, root_id: Option<i64>, found: Vec<Found>, group_cu
     }
     let mut ids = Vec::new();
     while let Some(res) = set.join_next().await {
-        let (f, s) = res?;
+        let (mut f, s) = res?;
+        // Un grupo de escaneo no se funde con un entorno importado desde otra carpeta.
+        if !group_custom && !f.group.is_empty() {
+            f.group = db::auto_group_name(&ctx.pool, &f.group).await?;
+        }
         db::ensure_group(&ctx.pool, &f.group).await?;
         ids.push(db::upsert(&ctx.pool, root_id, &f, &s, group_custom).await?);
     }
@@ -354,23 +358,160 @@ pub async fn scan_all(ctx: &Arc<Ctx>) -> Result<Value> {
             }
         }
     }
+    db::prune_groups(&ctx.pool).await?;
     Ok(json!({ "scanned": total, "offline": offline }))
 }
 
 pub async fn add_single(ctx: &Arc<Ctx>, path: &str, group: &str) -> Result<i64> {
-    let dir = PathBuf::from(path);
+    // Ruta real: un alias (symlink, /tmp → /private/tmp) no debe duplicar el proyecto.
+    let dir = fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
     if !dir.is_dir() {
         bail!("no es una carpeta: {path}");
     }
-    if group.is_empty() {
-        bail!("indica un grupo");
-    }
+    // Grupo vacío = proyecto suelto, sin entorno.
     let g = group.to_string();
     let base = dir.clone();
     let found = tokio::task::spawn_blocking(move || inspect(&dir, &g, &base)).await?;
     let ids = store(ctx, None, vec![found], true).await?;
-    db::update_project(&ctx.pool, ids[0], &json!({ "hidden": false })).await?;
+    // El upsert respeta un grupo elegido antes: aquí manda el destino pedido.
+    db::update_project(&ctx.pool, ids[0], &json!({ "groupName": group, "hidden": false })).await?;
     Ok(ids[0])
+}
+
+/// Agrega la carpeta como proyecto de `group` ("" = suelto), aunque ya estuviera en otro grupo
+/// o quitada de la lista.
+async fn add_into(ctx: &Arc<Ctx>, dir: &Path, group: &str) -> Result<i64> {
+    add_single(ctx, &dir.to_string_lossy(), group).await
+}
+
+/// Importa una carpeta (elegida o arrastrada desde Finder). Solo la enlaza: la carpeta es UN
+/// proyecto, no se parten sus subcarpetas.
+/// - Con `group`: proyecto más de ese entorno ("" = suelto).
+/// - Sin `group`: entorno nuevo con el nombre de la carpeta (o el ya creado desde ella) y la
+///   carpeta como su proyecto.
+pub async fn import_folder(ctx: &Arc<Ctx>, path: &str, group: Option<&str>) -> Result<Value> {
+    let dir = real_dir(path)?;
+    if let Some(g) = group {
+        if !g.is_empty() && db::group_row(&ctx.pool, g).await?.is_none() {
+            bail!("el entorno «{g}» no existe");
+        }
+        let id = add_into(ctx, &dir, g).await?;
+        return Ok(json!({ "group": g, "ids": [id] }));
+    }
+    let path = dir.to_string_lossy().into_owned();
+    let name = match db::group_by_path(&ctx.pool, &path).await? {
+        Some(n) => n,
+        None => {
+            let n = db::free_group_name(&ctx.pool, &name_of(&dir)).await?;
+            db::create_group(&ctx.pool, &n, None, Some(&path)).await?;
+            n
+        }
+    };
+    let id = add_into(ctx, &dir, &name).await?;
+    Ok(json!({ "group": name, "ids": [id] }))
+}
+
+/// Ruta real de una carpeta absoluta: la misma carpeta por otro camino es la misma.
+pub fn real_dir(path: &str) -> Result<PathBuf> {
+    let raw = path.trim().trim_end_matches('/');
+    if !Path::new(raw).is_absolute() {
+        bail!("no es una carpeta: {raw}");
+    }
+    let dir = fs::canonicalize(raw).map_err(|_| anyhow!("no es una carpeta: {raw}"))?;
+    if !dir.is_dir() {
+        bail!("no es una carpeta: {raw}");
+    }
+    Ok(dir)
+}
+
+/// Crea un entorno. `root`: carpeta raíz a la que se enlaza (opcional). `folders`: carpetas que
+/// entran como proyectos suyos, cada una tal cual (sin partirla). Sin raíz, se enlaza a la
+/// primera carpeta. Sin nada, el entorno nace vacío. Si la carpeta ya es raíz de otro entorno,
+/// falla salvo con `take_root`: entonces la raíz pasa al nuevo y el otro queda sin carpeta.
+pub async fn create_env(
+    ctx: &Arc<Ctx>,
+    name: &str,
+    color: Option<&str>,
+    root: Option<&str>,
+    folders: &[String],
+    take_root: bool,
+) -> Result<Value> {
+    // Validar todo antes de crear (o desenlazar) nada.
+    let root = root.map(str::trim).filter(|r| !r.is_empty()).map(real_dir).transpose()?;
+    let dirs = folders.iter().map(|f| real_dir(f)).collect::<Result<Vec<_>>>()?;
+    let link = root.as_ref().or(dirs.first()).map(|d| d.to_string_lossy().into_owned());
+    let clean = db::valid_group_name(name)?;
+    if db::group_row(&ctx.pool, clean).await?.is_some() {
+        bail!("ya existe un entorno llamado «{clean}»");
+    }
+    if let Some(p) = &link {
+        if let Some(g) = db::group_by_path(&ctx.pool, p).await? {
+            if !take_root {
+                bail!("esa carpeta ya está enlazada al entorno «{g}»");
+            }
+            db::set_group_path(&ctx.pool, &g, None).await?;
+        }
+    }
+    db::create_group(&ctx.pool, name, color, link.as_deref()).await?;
+    let name = name.trim();
+    let mut ids = Vec::new();
+    for d in &dirs {
+        ids.push(add_into(ctx, d, name).await?);
+    }
+    Ok(json!({ "group": name, "ids": ids }))
+}
+
+/// Cambia la carpeta raíz de un entorno (vacía o None = sin carpeta). Sus proyectos no se tocan.
+pub async fn set_env_root(ctx: &Arc<Ctx>, name: &str, path: Option<&str>) -> Result<()> {
+    let dir = path.map(str::trim).filter(|p| !p.is_empty()).map(real_dir).transpose()?;
+    let p = dir.map(|d| d.to_string_lossy().into_owned());
+    db::set_group_path(&ctx.pool, name, p.as_deref()).await
+}
+
+/// Subcarpetas directas de `path` para elegir cuáles agregar como proyectos: si parecen proyecto
+/// (marcadores), su tecnología y si ya están en la lista (y en qué entorno).
+pub async fn list_dirs(ctx: &Arc<Ctx>, path: &str) -> Result<Value> {
+    let dir = real_dir(path)?;
+    let listed: std::collections::HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>("SELECT path, group_name FROM projects WHERE hidden = 0")
+            .fetch_all(&ctx.pool)
+            .await?
+            .into_iter()
+            .collect();
+    let d = dir.clone();
+    let (root_project, kids) = tokio::task::spawn_blocking(move || -> Result<(bool, Vec<(String, String, bool, bool, String)>)> {
+        let mut v = Vec::new();
+        for e in fs::read_dir(&d).map_err(|e| anyhow!("no se puede leer {}: {e}", d.display()))? {
+            let p = e?.path();
+            let n = name_of(&p);
+            if n.starts_with('.') || SKIP.contains(&n.as_str()) || !fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let real = fs::canonicalize(&p).unwrap_or(p.clone());
+            v.push((n, real.to_string_lossy().into_owned(), is_project(&p), p.join(".git").exists(), detect_tech(&p)));
+        }
+        v.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        Ok((is_project(&d), v))
+    })
+    .await??;
+    let root = dir.to_string_lossy().into_owned();
+    let root_of = db::group_by_path(&ctx.pool, &root).await?;
+    Ok(json!({
+        "path": root,
+        "name": name_of(&dir),
+        "isProject": root_project,
+        "inGroup": listed.get(&root),
+        // Entorno que ya tiene esta carpeta como raíz (una carpeta es raíz de un solo entorno).
+        "rootOf": root_of,
+        "dirs": kids.into_iter().map(|(name, path, is_project, has_git, tech)| json!({
+            "name": name,
+            "inGroup": listed.get(&path),
+            "path": path,
+            "isProject": is_project,
+            "hasGit": has_git,
+            "tech": tech,
+        })).collect::<Vec<_>>(),
+    }))
 }
 
 /// Carpeta destino `parent/name` para un proyecto nuevo o clonado. No debe existir todavía.
@@ -396,6 +537,12 @@ pub fn new_dest(parent: &str, name: &str) -> Result<PathBuf> {
 
 /// Dónde sugerir crear proyectos de un grupo: su carpeta bajo alguna raíz.
 pub async fn suggest_dir(ctx: &Arc<Ctx>, group: &str) -> Result<Option<String>> {
+    // Un entorno importado desde una carpeta crea sus proyectos ahí.
+    if let Some(g) = db::group_row(&ctx.pool, group).await? {
+        if let Some(p) = g.path.filter(|p| Path::new(p).is_dir()) {
+            return Ok(Some(p));
+        }
+    }
     let roots = db::roots(&ctx.pool).await?;
     let valid = !group.is_empty() && !group.contains('/') && !group.starts_with('.');
     let existing = roots.iter().map(|r| Path::new(&r.path).join(group)).find(|p| valid && p.is_dir());

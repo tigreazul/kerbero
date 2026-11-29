@@ -3,12 +3,13 @@ import { PanelLeft } from 'lucide-react'
 import { useEffect } from 'react'
 import type { Project } from '@shared/types'
 import AddDialog from './components/AddDialog'
+import GroupDialog from './components/GroupDialog'
 import ChangesView from './components/ChangesView'
 import CommandPalette from './components/CommandPalette'
 import CommandRunnerHost from './components/CommandRunnerHost'
 import SearchView from './components/SearchView'
 import ProjectView from './components/ProjectView'
-import SettingsView from './components/SettingsView'
+import SettingsDialog from './components/SettingsView'
 import Sidebar from './components/Sidebar'
 import { Button } from './components/ui'
 import { rpc } from './lib/api'
@@ -19,7 +20,7 @@ import type { BulkItem, GitPrefs } from '@shared/types'
 import { notify } from './lib/git'
 import { handleGitEvent, loadActivity, resetActivity } from './lib/gitActivity'
 import { handleTerminalEvent } from './lib/terminals'
-import { applyTheme, onSystemThemeChange } from './lib/theme'
+import { applyDiffColors, applyTheme, onSystemThemeChange } from './lib/theme'
 import { usePinnedShortcuts } from './lib/shortcuts'
 
 export default function App() {
@@ -27,17 +28,21 @@ export default function App() {
   const { data } = useCatalog()
   const roots = useRoots()
   const patch = usePatchProject()
-  const { rail, selectedId, adding, toasts, theme, sidebarCollapsed, set } = useStore()
+  const { rail, settings, selectedId, adding, toasts, theme, diffColors, sidebarCollapsed, set } = useStore()
   // ⌘1..⌘9: proyectos fijados.
   usePinnedShortcuts()
 
-  // ⌘B contrae o expande la barra lateral.
+  // ⌘B contrae o expande la barra lateral; ⌘, abre o cierra Ajustes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+      if (!e.metaKey || e.shiftKey || e.altKey) return
+      const s = useStore.getState()
+      if (e.key.toLowerCase() === 'b') {
         e.preventDefault()
-        const s = useStore.getState()
         s.set({ sidebarCollapsed: !s.sidebarCollapsed })
+      } else if (e.key === ',') {
+        e.preventDefault()
+        s.set({ settings: s.settings ? null : 'general' })
       }
     }
     window.addEventListener('keydown', onKey)
@@ -48,6 +53,7 @@ export default function App() {
     applyTheme(theme)
     return onSystemThemeChange(() => applyTheme(theme))
   }, [theme])
+  useEffect(() => applyDiffColors(diffColors), [diffColors])
   const projects = data?.projects ?? []
   const selected = projects.find((p) => p.id === selectedId) ?? null
 
@@ -164,9 +170,7 @@ export default function App() {
         style={{ gridColumn: 3, gridRow: '1 / 3' }}
       >
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {rail === 'ajustes' ? (
-          <SettingsView />
-        ) : rail === 'cambios' ? (
+        {rail === 'cambios' ? (
           <ChangesView />
         ) : rail === 'buscar' ? (
           <SearchView />
@@ -181,12 +185,12 @@ export default function App() {
               </div>
               <div className="max-w-md text-[13.5px] leading-relaxed text-sub">
                 {noRoots
-                  ? 'Agrega la carpeta donde guardas tus proyectos. Kerbero la escanea, agrupa por subcarpeta y lee el estado de Git sin modificar nada.'
+                  ? 'Crea un entorno: elige una carpeta y marca qué subcarpetas son proyectos. Kerbero lee su estado de Git sin modificar nada.'
                   : 'Selecciona un proyecto en la barra lateral para trabajar con el agente, la terminal y Git.'}
               </div>
               {noRoots && (
-                <Button variant="primary" className="mt-2" onClick={() => set({ adding: true })}>
-                  Agregar carpeta de proyectos
+                <Button variant="primary" className="mt-2" onClick={() => set({ adding: 'entorno' })}>
+                  Crear entorno
                 </Button>
               )}
             </div>
@@ -195,7 +199,17 @@ export default function App() {
       </main>
       </div>
 
-      {adding && <AddDialog />}
+      {settings && <SettingsDialog section={settings} onSection={(x) => set({ settings: x })} onClose={() => set({ settings: null })} />}
+
+      {adding === 'entorno' ? (
+        <GroupDialog
+          groups={data?.groups ?? []}
+          onClose={() => set({ adding: false })}
+          onCreated={(name) => set({ envOpen: name, rail: 'proyectos' })}
+        />
+      ) : (
+        adding && <AddDialog />
+      )}
       <CommandPalette />
       <CommandRunnerHost />
 

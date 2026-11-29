@@ -6,6 +6,8 @@ import { useGitPrefs, useSetGitPrefs } from '../lib/git'
 import { useStore } from '../lib/store'
 import type { RunGit } from './GitToolbar'
 import { Button, SectionLabel } from './ui'
+import { inherited } from '../lib/groups'
+import { useCatalog } from '../lib/queries'
 
 const field =
   'rounded-[10px] border border-line-strong bg-card px-2.5 py-1.5 text-[12.5px] outline-none placeholder:text-muted focus:border-focus'
@@ -193,7 +195,8 @@ export function GitIdentityLine({ p, run, busy }: { p: Project; run: RunGit; bus
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [forGroup, setForGroup] = useState(false)
-  const expected = prefs.data?.identities[p.groupName]
+  const catalog = useCatalog()
+  const { value: expected, owner } = inherited(catalog.data?.groups ?? [], prefs.data?.identities, p.groupName)
   const cur = id.data
   const mismatch = !!expected && !!cur && cur.email?.toLowerCase() !== expected.email.toLowerCase()
 
@@ -232,7 +235,7 @@ export function GitIdentityLine({ p, run, busy }: { p: Project; run: RunGit; bus
       {mismatch && !edit && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-warn px-3 py-2 text-warn-ink">
           <span className="min-w-0 flex-1">
-            El grupo {p.groupName} usa {expected.email}, pero aquí se commitea como {cur.email ?? 'sin email'}.
+            El grupo {owner} usa {expected.email}, pero aquí se commitea como {cur.email ?? 'sin email'}.
           </span>
           <Button size="sm" disabled={busy} onClick={() => run('git.setIdentity', expected, `Autor: ${expected.email}`)}>
             Usar {expected.email}
@@ -249,10 +252,12 @@ export function GitIdentityLine({ p, run, busy }: { p: Project; run: RunGit; bus
         >
           <input aria-label="Nombre del autor" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre" className={`${field} w-44`} />
           <input aria-label="Email del autor" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email@ejemplo.com" className={`${field} w-60`} />
-          <label className="flex items-center gap-1.5">
-            <input type="checkbox" checked={forGroup} onChange={(e) => setForGroup(e.target.checked)} className="accent-ink" />
-            Esperar esta identidad en todo el grupo {p.groupName}
-          </label>
+          {p.groupName && (
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={forGroup} onChange={(e) => setForGroup(e.target.checked)} className="accent-ink" />
+              Esperar esta identidad en todo el entorno {p.groupName}
+            </label>
+          )}
           <Button size="sm" type="submit" disabled={busy || !name.trim() || !email.includes('@')}>
             Guardar
           </Button>

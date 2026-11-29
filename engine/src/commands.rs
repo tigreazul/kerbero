@@ -222,9 +222,14 @@ pub async fn list(ctx: &Ctx, project_id: Option<i64>) -> Result<List> {
         sqlx::query_as("SELECT id, scope, target, name, command FROM custom_commands ORDER BY scope, name COLLATE NOCASE")
             .fetch_all(&ctx.pool)
             .await?;
+    // Los comandos del entorno valen también en sus subentornos.
+    let parent = match &project {
+        Some(p) => db::group_parent(&ctx.pool, &p.group_name).await?,
+        None => None,
+    };
     let applies = |scope: &str, target: &str| match (scope, &project) {
         ("global", _) => true,
-        ("group", Some(p)) => p.group_name == target,
+        ("group", Some(p)) => p.group_name == target || parent.as_deref() == Some(target),
         ("project", Some(p)) => p.id.to_string() == target,
         // Sin proyecto se listan todos (para administrarlos en Ajustes).
         (_, None) => true,
@@ -370,9 +375,13 @@ pub async fn resolve(ctx: &Ctx, project_id: Option<i64>, source: &str, id: Optio
             let (scope, target, command): (String, String, String) =
                 sqlx::query_as("SELECT scope, target, command FROM custom_commands WHERE id = ?").bind(id).fetch_optional(&ctx.pool).await?.ok_or_else(|| anyhow!("el comando no existe"))?;
             // Un comando de grupo o de proyecto solo se ejecuta donde corresponde.
+            let parent = match &project {
+                Some(p) => db::group_parent(&ctx.pool, &p.group_name).await?,
+                None => None,
+            };
             match (scope.as_str(), &project) {
                 ("global", _) => {}
-                ("group", Some(p)) if p.group_name == target => {}
+                ("group", Some(p)) if p.group_name == target || parent.as_deref() == Some(target.as_str()) => {}
                 ("project", Some(p)) if p.id.to_string() == target => {}
                 _ => bail!("ese comando no es de este proyecto"),
             }

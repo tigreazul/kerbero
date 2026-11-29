@@ -42,6 +42,15 @@
   --color-ok-bg: #f1f8f3;
   --color-ok-line: #cfe6d6;
   --color-thumb: #cfd3d9;
+
+  --color-diff-add: #f1f8f3;
+  --color-diff-add-gutter: #e6f2e9;
+  --color-diff-add-word: #cfe6d6;
+  --color-diff-add-ink: #15803d;
+  --color-diff-del: #fdf3f2;
+  --color-diff-del-gutter: #fae6e4;
+  --color-diff-del-word: #f1c9c4;
+  --color-diff-del-ink: #b42318;
 }
 
 :root {
@@ -85,6 +94,93 @@
   --color-ok-bg: #10231a;
   --color-ok-line: #1f4a33;
   --color-thumb: #323b48;
+}
+
+/* Paletas del diff (Ajustes › Apariencia). Se aplican en <html data-diff> o en cualquier
+   contenedor con data-diff (vistas previas). La suave es la de siempre. */
+[data-diff='suave'] {
+  --color-diff-add: #f1f8f3;
+  --color-diff-add-gutter: #e6f2e9;
+  --color-diff-add-word: #cfe6d6;
+  --color-diff-add-ink: #15803d;
+  --color-diff-del: #fdf3f2;
+  --color-diff-del-gutter: #fae6e4;
+  --color-diff-del-word: #f1c9c4;
+  --color-diff-del-ink: #b42318;
+}
+:root[data-theme='dark'] [data-diff='suave'],
+:root[data-theme='dark'][data-diff='suave'] {
+  --color-diff-add: #10231a;
+  --color-diff-add-gutter: #0e2a1c;
+  --color-diff-add-word: #1f4a33;
+  --color-diff-add-ink: #7ee0a1;
+  --color-diff-del: #2a1517;
+  --color-diff-del-gutter: #33181b;
+  --color-diff-del-word: #5a2a2e;
+  --color-diff-del-ink: #f58a8f;
+}
+[data-diff='intenso'] {
+  --color-diff-add: #dafbe1;
+  --color-diff-add-gutter: #bdf2c8;
+  --color-diff-add-word: #8be09c;
+  --color-diff-add-ink: #116329;
+  --color-diff-del: #ffe0dd;
+  --color-diff-del-gutter: #ffcbc6;
+  --color-diff-del-word: #ff9a93;
+  --color-diff-del-ink: #a40e26;
+}
+:root[data-theme='dark'] [data-diff='intenso'],
+:root[data-theme='dark'][data-diff='intenso'] {
+  --color-diff-add: #143d22;
+  --color-diff-add-gutter: #1a4d2b;
+  --color-diff-add-word: #2a7a43;
+  --color-diff-add-ink: #7ee787;
+  --color-diff-del: #4a1a1d;
+  --color-diff-del-gutter: #5a1f24;
+  --color-diff-del-word: #8e2a30;
+  --color-diff-del-ink: #ffa198;
+}
+[data-diff='azul'] {
+  --color-diff-add: #ddf4ff;
+  --color-diff-add-gutter: #c6e9ff;
+  --color-diff-add-word: #99d3ff;
+  --color-diff-add-ink: #0550ae;
+  --color-diff-del: #fff1e5;
+  --color-diff-del-gutter: #ffe2cc;
+  --color-diff-del-word: #ffc08a;
+  --color-diff-del-ink: #953800;
+}
+:root[data-theme='dark'] [data-diff='azul'],
+:root[data-theme='dark'][data-diff='azul'] {
+  --color-diff-add: #0f2a44;
+  --color-diff-add-gutter: #13365a;
+  --color-diff-add-word: #1f5a94;
+  --color-diff-add-ink: #79c0ff;
+  --color-diff-del: #3a2210;
+  --color-diff-del-gutter: #472912;
+  --color-diff-del-word: #7a4518;
+  --color-diff-del-ink: #ffa657;
+}
+[data-diff='contraste'] {
+  --color-diff-add: #c6f6c6;
+  --color-diff-add-gutter: #a6eca6;
+  --color-diff-add-word: #5fd35f;
+  --color-diff-add-ink: #005a00;
+  --color-diff-del: #ffc9c9;
+  --color-diff-del-gutter: #ffadad;
+  --color-diff-del-word: #ff6b6b;
+  --color-diff-del-ink: #8b0000;
+}
+:root[data-theme='dark'] [data-diff='contraste'],
+:root[data-theme='dark'][data-diff='contraste'] {
+  --color-diff-add: #0b4d0b;
+  --color-diff-add-gutter: #0f5f0f;
+  --color-diff-add-word: #1a8f1a;
+  --color-diff-add-ink: #a6ffa6;
+  --color-diff-del: #5c0b0b;
+  --color-diff-del-gutter: #6f0e0e;
+  --color-diff-del-word: #a41a1a;
+  --color-diff-del-ink: #ffb8b8;
 }
 
 html,

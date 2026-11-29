@@ -258,14 +258,15 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
             let path = p_str(&p, "path")?;
             let group = p_str(&p, "group")?;
             let id = scanner::add_single(ctx, path.trim_end_matches('/'), group.trim()).await?;
+            // Nombre opcional elegido en el formulario (vacío = el de la carpeta).
+            if let Some(name) = p.get("name").and_then(Value::as_str) {
+                db::update_project(&ctx.pool, id, &json!({ "name": name })).await?;
+            }
             Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
         }
         "projects.suggestDir" => Ok(json!(scanner::suggest_dir(ctx, p_str(&p, "group")?.trim()).await?)),
         "projects.clone" => {
             let group = p_str(&p, "group")?;
-            if group.trim().is_empty() {
-                bail!("indica un grupo");
-            }
             let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
             let dest = dest.to_string_lossy().into_owned();
             let o: git::CloneOpts = serde_json::from_value(p.get("options").cloned().unwrap_or(json!({})))?;
@@ -275,9 +276,6 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
         }
         "projects.create" => {
             let group = p_str(&p, "group")?;
-            if group.trim().is_empty() {
-                bail!("indica un grupo");
-            }
             let dest = scanner::new_dest(&p_str(&p, "parent")?, &p_str(&p, "name")?)?;
             // Se valida antes de crear la carpeta: un error no debe dejarla a medias.
             if p.get("gitInit").and_then(Value::as_bool).unwrap_or(false) {
@@ -307,6 +305,42 @@ async fn dispatch_inner(ctx: &Arc<Ctx>, method: &str, p: Value) -> Result<Value>
             let id = p_i64(&p, "id")?;
             db::update_project(&ctx.pool, id, &p).await?;
             Ok(serde_json::to_value(db::get_project(&ctx.pool, id).await?)?)
+        }
+        // ── Entornos y subentornos ──────────────────────────────────
+        "groups.create" => {
+            let color = p.get("color").and_then(Value::as_str);
+            let folders = p_strs(&p, "folders");
+            let root = p.get("root").and_then(Value::as_str);
+            let take_root = p.get("takeRoot").and_then(Value::as_bool).unwrap_or(false);
+            let r = scanner::create_env(ctx, &p_str(&p, "name")?, color, root, &folders, take_root).await?;
+            Ok(json!({ "groups": db::groups(&ctx.pool).await?, "group": r["group"], "ids": r["ids"] }))
+        }
+        "groups.update" => {
+            let name = p_str(&p, "name")?;
+            // "path": carpeta nueva; null o "" = quitarle la carpeta. Ausente = no se toca.
+            if let Some(v) = p.get("path") {
+                scanner::set_env_root(ctx, &name, v.as_str()).await?;
+            }
+            db::update_group(&ctx.pool, &name, &p).await?;
+            Ok(json!(db::groups(&ctx.pool).await?))
+        }
+        "fs.listDirs" => scanner::list_dirs(ctx, &p_str(&p, "path")?).await,
+        "projects.import" => {
+            // group ausente/null: la carpeta es un entorno nuevo; "" = proyecto suelto.
+            let group = p.get("group").and_then(Value::as_str);
+            scanner::import_folder(ctx, &p_str(&p, "path")?, group).await
+        }
+        "groups.remove" => {
+            // Varios a la vez (p. ej. subentornos elegidos); solo se ocultan, nada se mueve.
+            let names: Vec<String> = serde_json::from_value(p.get("names").cloned().unwrap_or(json!([])))?;
+            if names.is_empty() {
+                bail!("indica qué quitar");
+            }
+            let mut hidden = 0;
+            for n in &names {
+                hidden += db::remove_group(&ctx.pool, n).await?;
+            }
+            Ok(json!({ "groups": db::groups(&ctx.pool).await?, "hidden": hidden }))
         }
         "projects.refresh" => {
             let (id, path) = project_path(ctx, &p).await?;

@@ -437,7 +437,7 @@ pub async fn squash(path: &str, revs: &[String], message: &str, allow_published:
     let backup = format!("refs/kerbero/backup/{}", crate::now());
     write(path, &["update-ref", "-m", "kerbero: respaldo antes de squash", &backup, &head]).await?;
     write(path, &["reset", "--soft", &base]).await?;
-    match write(path, &["commit", "-m", message.trim()]).await {
+    match write(path, &["commit", "-m", super::work::strip_ai_coauthors(message).trim()]).await {
         Ok(_) => Ok(backup),
         Err(e) => {
             // Vuelve a dejar la rama como estaba (los cambios siguen en el árbol de trabajo).

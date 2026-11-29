@@ -4,6 +4,7 @@ import { errText, rpc } from '../lib/api'
 import { useCatalog } from '../lib/queries'
 import Heatmap, { type Activity } from './Heatmap'
 import { SectionLabel } from './ui'
+import { groupOptions } from '../lib/groups'
 
 const DAYS = 365
 
@@ -28,9 +29,9 @@ export default function GroupActivity({ days = DAYS }: { days?: number }) {
             className="rounded-lg border border-line-strong bg-card px-2 py-1 text-[12px] outline-none focus:border-focus"
           >
             <option value="">Todos</option>
-            {(catalog?.groups ?? []).map((g) => (
+            {groupOptions((catalog?.groups ?? [])).map((g) => (
               <option key={g.name} value={g.name}>
-                {g.name}
+                {g.label}
               </option>
             ))}
           </select>

@@ -225,7 +225,11 @@ async fn targets(ctx: &Ctx, scope: &str, project_id: Option<i64>, group: Option<
     let all = db::projects(&ctx.pool).await?;
     let list: Vec<db::Project> = match scope {
         "project" => all.into_iter().filter(|p| Some(p.id) == project_id).collect(),
-        "group" => all.into_iter().filter(|p| Some(p.group_name.as_str()) == group).collect(),
+        // Un entorno abarca también sus subentornos.
+        "group" => {
+            let names = db::group_and_children(&ctx.pool, group.unwrap_or_default()).await?;
+            all.into_iter().filter(|p| names.contains(&p.group_name)).collect()
+        }
         "all" => all,
         _ => bail!("ámbito inválido: {scope}"),
     };

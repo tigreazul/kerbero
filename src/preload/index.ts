@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { EngineEvent, KerberoApi } from '../shared/types'
 
 const api: KerberoApi = {
@@ -19,7 +19,15 @@ const api: KerberoApi = {
   openIn: (req) => ipcRenderer.invoke('host:openIn', req),
   setZoom: (level) => ipcRenderer.invoke('host:setZoom', level),
   getZoom: () => ipcRenderer.invoke('host:getZoom'),
-  pickFile: () => ipcRenderer.invoke('host:pickFile')
+  pickFile: () => ipcRenderer.invoke('host:pickFile'),
+  // Ruta real de un archivo o carpeta soltado desde Finder ('' si no viene del disco).
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  }
 }
 
 contextBridge.exposeInMainWorld('kerbero', api)

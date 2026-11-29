@@ -6,12 +6,14 @@ import { RunningOps } from './GitActivity'
 import { useCatalog } from '../lib/queries'
 import { useStore } from '../lib/store'
 import { Button, Segmented } from './ui'
+import { FieldLabel, FolderField, NameField, baseName } from './FormFields'
+import { Folder } from 'lucide-react'
+import { groupOptions } from '../lib/groups'
 
-type Mode = 'raiz' | 'proyecto' | 'clonar' | 'nuevo'
+type Mode = 'proyecto' | 'clonar' | 'nuevo'
 const NEW = '__nuevo__'
 
 const HELP: Record<Mode, string> = {
-  raiz: 'Se escanea completa: cada subcarpeta es un grupo y dentro se detectan los proyectos. Solo lectura.',
   proyecto: 'Agrega una sola carpeta que ya existe, aunque esté fuera de tus carpetas de proyectos.',
   clonar: 'Ejecuta git clone en la carpeta destino. Usa tus credenciales de git ya configuradas (SSH o llavero).',
   nuevo: 'Crea una carpeta vacía y la agrega a Kerbero.'
@@ -28,10 +30,12 @@ const repoName = (url: string): string =>
 export default function AddDialog() {
   const qc = useQueryClient()
   const { data } = useCatalog()
-  const { set, select, toast } = useStore()
+  const { set, select, toast, envOpen, adding } = useStore()
   const groups = data?.groups ?? []
-  const [mode, setMode] = useState<Mode>(groups.length ? 'proyecto' : 'raiz')
+  const [mode, setMode] = useState<Mode>(adding === 'clonar' || adding === 'nuevo' ? adding : 'proyecto')
   const [path, setPath] = useState('')
+  // Carpeta existente: nombre opcional (vacío = el de la carpeta).
+  const [projName, setProjName] = useState('')
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
   const [nameEdited, setNameEdited] = useState(false)
@@ -49,7 +53,8 @@ export default function AddDialog() {
   const [submodules, setSubmodules] = useState(false)
   const [gitignore, setGitignore] = useState<string[]>(['macOS'])
   const templates = useQuery({ queryKey: ['git.gitignoreTemplates'], queryFn: () => rpc<string[]>('git.gitignoreTemplates'), staleTime: Infinity })
-  const [group, setGroup] = useState(groups[0]?.name ?? NEW)
+  // Por defecto, el entorno abierto en la barra; si no hay ninguno, sin entorno.
+  const [group, setGroup] = useState(envOpen && groups.some((g) => g.name === envOpen) ? envOpen : '')
   const [newGroup, setNewGroup] = useState('')
   const close = (): void => set({ adding: false })
   const groupName = (group === NEW ? newGroup : group).trim()
@@ -82,13 +87,9 @@ export default function AddDialog() {
 
   const add = useMutation({
     mutationFn: async () => {
-      if (mode === 'raiz') {
-        const r = await rpc<{ scanned: number }>('roots.add', { path: path.trim() })
-        return { text: `${r.scanned} proyectos encontrados`, id: null as number | null }
-      }
       const p =
         mode === 'proyecto'
-          ? await rpc<Project>('projects.add', { path: path.trim(), group: groupName })
+          ? await rpc<Project>('projects.add', { path: path.trim(), group: groupName, name: projName.trim() })
           : mode === 'clonar'
             ? await rpc<Project>('projects.clone', {
                 url: url.trim(),
@@ -129,14 +130,12 @@ export default function AddDialog() {
   }
 
   const ready =
-    mode === 'raiz'
-      ? path.trim().startsWith('/')
-      : !!groupName &&
+    (group !== NEW || !!groupName) &&
         (mode === 'proyecto'
           ? path.trim().startsWith('/')
           : parent.trim().startsWith('/') && !!name.trim() && (mode === 'nuevo' || !!url.trim()))
 
-  const busyLabel = mode === 'clonar' ? 'Clonando…' : mode === 'raiz' ? 'Escaneando…' : 'Agregando…'
+  const busyLabel = mode === 'clonar' ? 'Clonando…' : 'Agregando…'
 
   return (
     <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(20,24,30,.32)] p-5" onMouseDown={close}>
@@ -154,8 +153,7 @@ export default function AddDialog() {
           options={[
             { value: 'proyecto', label: 'Carpeta existente' },
             { value: 'clonar', label: 'Clonar repo' },
-            { value: 'nuevo', label: 'Proyecto nuevo' },
-            { value: 'raiz', label: 'Carpeta raíz' }
+            { value: 'nuevo', label: 'Proyecto nuevo' }
           ]}
         />
         <p className="m-0 text-[12.5px] leading-relaxed text-sub">{HELP[mode]}</p>
@@ -176,43 +174,48 @@ export default function AddDialog() {
           </div>
         )}
 
-        {!makes && (
-          <div>
-            <label htmlFor="add-src" className={label}>
-              Ruta de la carpeta
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="add-src"
+        {mode === 'proyecto' && (
+          <>
+            <div>
+              <FieldLabel htmlFor="add-proj-name">Nombre</FieldLabel>
+              <NameField
+                id="add-proj-name"
                 autoFocus
-                value={path}
-                onChange={(e) => setPath(e.target.value)}
-                placeholder="/Volumes/ZKATED/PROYECTOS"
-                className={`${field} font-mono`}
+                value={projName}
+                onChange={setProjName}
+                placeholder={path ? baseName(path) : 'Mi app'}
+                icon={<Folder size={15} strokeWidth={1.8} />}
               />
-              <Button onClick={() => void pick(setPath)}>Elegir…</Button>
             </div>
-          </div>
+            <FolderField
+              label="Carpeta"
+              folders={path ? [path] : []}
+              multiple={false}
+              onChange={(f) => setPath(f[0] ?? '')}
+              hint="Elige la carpeta en la que se inicia la sesión."
+            />
+          </>
         )}
 
-        {mode !== 'raiz' && (
+        {(
           <div>
-            <label htmlFor="add-group" className={label}>
-              Grupo
-            </label>
+            <FieldLabel htmlFor="add-group">Entorno</FieldLabel>
             <div className="flex gap-2">
               <select id="add-group" value={group} onChange={(e) => setGroup(e.target.value)} className={`${field} bg-card`}>
-                {groups.map((g) => (
-                  <option key={g.name}>{g.name}</option>
+                <option value="">Sin entorno</option>
+                {groupOptions(groups).map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.label}
+                  </option>
                 ))}
-                <option value={NEW}>Nuevo grupo…</option>
+                <option value={NEW}>Nuevo entorno…</option>
               </select>
               {group === NEW && (
                 <input
-                  aria-label="Nombre del nuevo grupo"
+                  aria-label="Nombre del nuevo entorno"
                   value={newGroup}
                   onChange={(e) => setNewGroup(e.target.value)}
-                  placeholder="Nombre del grupo"
+                  placeholder="Nombre del entorno"
                   className={field}
                 />
               )}

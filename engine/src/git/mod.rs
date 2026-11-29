@@ -1173,15 +1173,16 @@ mod tests {
         assert!(staged.contains("+uno") && !staged.contains("dos") && !staged.contains("b.txt"));
         let wt = diff(p, &[], 100_000, DiffMode::Worktree).await.unwrap();
         assert!(wt.contains("dos") && wt.contains("Archivo nuevo: b.txt"));
-        // Commit solo del índice, con trailer y signoff.
+        // Commit solo del índice, con trailer y signoff; la co-autoría de una IA nunca entra.
         let opts = work::CommitOpts {
             signoff: true,
-            trailers: vec!["Co-authored-by: Claude <noreply@anthropic.com>".into()],
+            trailers: vec!["Co-authored-by: Ana <ana@x.com>".into(), "Co-authored-by: Claude <noreply@anthropic.com>".into()],
             ..Default::default()
         };
-        work::commit(p, "feat: a", &opts).await.unwrap();
+        work::commit(p, "feat: a\n\nCo-authored-by: Claude <noreply@anthropic.com>", &opts).await.unwrap();
         let body = work::last_message(p).await.unwrap();
-        assert!(body.contains("Signed-off-by:") && body.contains("Co-authored-by: Claude"), "{body}");
+        assert!(body.contains("Signed-off-by:") && body.contains("Co-authored-by: Ana"), "{body}");
+        assert!(!body.to_lowercase().contains("claude"), "{body}");
         let st = status(p).await.unwrap();
         assert_eq!(st.files.len(), 2, "lo no preparado sigue pendiente");
         // Amend sin mensaje: conserva el mensaje y suma lo preparado.

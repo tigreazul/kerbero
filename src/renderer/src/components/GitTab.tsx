@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { BisectState, GitStatus, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { isAuthError, OP_LABEL, useGitActivity } from '../lib/gitActivity'
@@ -27,7 +27,8 @@ import GitLfs from './GitLfs'
 import GitCommitBox from './GitCommitBox'
 import { GitRemotes } from './GitRemotes'
 import GitToolbar from './GitToolbar'
-import { Button, Segmented } from './ui'
+import { Activity, AlertTriangle, Archive, CheckCircle2, Boxes, ChevronDown, FileClock, FolderTree, GitBranch, GitCompareArrows, GitGraph as GitGraphIcon, Globe, HardDrive, History, Keyboard, ListChecks } from 'lucide-react'
+import { Button, Count, IconButton, Kbd, Menu, MenuItem, MenuLabel } from './ui'
 
 /** Último comando git del repo que terminó con error (para saber en qué paso falló). */
 function lastFailed(repo: string): string | null {
@@ -175,6 +176,147 @@ function Splitter({ width, onChange }: { width: number; onChange: (w: number) =>
   )
 }
 
+interface NavItem {
+  value: GitView
+  label: string
+  icon: ReactNode
+  count?: number
+  tone?: 'default' | 'danger'
+  hint?: string
+}
+
+const SHORTCUTS: { keys: string[]; label: string }[] = [
+  { keys: ['⌥', '1…6'], label: 'Ir a Cambios, Historial, Grafo, Ramas, Stash, Comparar' },
+  { keys: ['S'], label: 'Preparar el archivo elegido (o doble clic)' },
+  { keys: ['U'], label: 'Quitar el archivo de preparados (o doble clic)' },
+  { keys: ['↑', '↓'], label: 'Moverse entre archivos' },
+  { keys: ['⌘', '↩'], label: 'Abrir el panel de commit / commit' },
+  { keys: ['Esc'], label: 'Cerrar el panel de commit' },
+  { keys: ['⌘', '⇧', '↩'], label: 'Preparar todo y commit' },
+  { keys: ['⌘', 'L'], label: 'Fetch' },
+  { keys: ['⌘', '⇧', 'L'], label: 'Pull' },
+  { keys: ['⌘', 'K'], label: 'Paleta de comandos' },
+  { keys: ['⌘', 'F'], label: 'Buscar en el diff' }
+]
+
+/** Pestañas de la sección Git: las de uso diario a la vista, el resto en «Más», y la chuleta de atajos. */
+function GitNav({
+  view,
+  primary,
+  more,
+  inMore,
+  fileLabel,
+  onChange
+}: {
+  view: GitView
+  primary: NavItem[]
+  more: NavItem[]
+  inMore: NavItem | undefined
+  fileLabel: string | null
+  onChange: (v: GitView) => void
+}) {
+  const [menu, setMenu] = useState<'more' | 'keys' | null>(null)
+
+  // ⌥1…⌥6: vistas principales (con e.code: en macOS ⌥ cambia el carácter de la tecla).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return
+      const m = /^Digit([1-9])$/.exec(e.code)
+      if (!m) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      const item = primary[Number(m[1]) - 1]
+      if (!item) return
+      e.preventDefault()
+      onChange(item.value)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [primary, onChange])
+
+  const tab = (it: NavItem, i: number | null) => {
+    const active = it.value === view
+    return (
+      <button
+        key={it.value}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        title={i != null ? `${it.label} (⌥${i + 1})` : it.label}
+        onClick={() => onChange(it.value)}
+        className={`relative flex flex-none items-center gap-1.5 border-0 bg-transparent px-2.5 pt-2 pb-2.5 text-[12.5px] font-medium whitespace-nowrap ${
+          active ? 'text-ink' : 'text-muted hover:text-ink'
+        }`}
+      >
+        <span className={`hidden @[760px]:inline ${active ? 'text-ink' : 'text-muted'}`} aria-hidden>
+          {it.icon}
+        </span>
+        {it.label}
+        {!!it.count && <Count n={it.count} tone={it.tone === 'danger' ? 'danger' : 'default'} />}
+        {active && <span aria-hidden className="absolute inset-x-1.5 bottom-[-1px] h-[2px] rounded-full bg-ink" />}
+      </button>
+    )
+  }
+
+  return (
+    <div className="@container flex flex-none items-end gap-0.5 border-b border-line px-[14px]">
+      <div role="tablist" aria-label="Vistas de Git" className="flex min-w-0 items-end gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+        {primary.map((it, i) => tab(it, i))}
+        {inMore && tab(inMore, null)}
+        {fileLabel &&
+          tab({ value: 'archivo', label: fileLabel, icon: <FileClock size={14} /> }, null)}
+      </div>
+      <div className="relative mb-1.5">
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={menu === 'more'}
+          onClick={() => setMenu(menu === 'more' ? null : 'more')}
+          className="flex items-center gap-1 rounded-md border-0 bg-transparent px-2 py-1 text-[12.5px] font-medium text-muted hover:bg-hover hover:text-ink"
+        >
+          Más <ChevronDown size={13} aria-hidden />
+        </button>
+        <Menu open={menu === 'more'} onClose={() => setMenu(null)} width="w-64" align="left">
+          {more.map((m) => (
+            <MenuItem
+              key={m.value}
+              icon={m.icon}
+              hint={m.hint}
+              onClick={() => {
+                setMenu(null)
+                onChange(m.value)
+              }}
+            >
+              <span className={m.value === view ? 'font-semibold' : ''}>{m.label}</span>
+            </MenuItem>
+          ))}
+        </Menu>
+      </div>
+      <span className="flex-1" />
+      <div className="relative mb-1.5">
+        <IconButton tone="ghost" label="Atajos de teclado" aria-expanded={menu === 'keys'} onClick={() => setMenu(menu === 'keys' ? null : 'keys')}>
+          <Keyboard size={15} />
+        </IconButton>
+        <Menu open={menu === 'keys'} onClose={() => setMenu(null)} width="w-80">
+          <MenuLabel>Atajos de teclado</MenuLabel>
+          <div className="flex flex-col gap-1 px-2 pb-1.5">
+            {SHORTCUTS.map((s) => (
+              <div key={s.label} className="flex items-center gap-3 text-[12px] text-sub">
+                <span className="flex-1">{s.label}</span>
+                <span className="flex flex-none gap-0.5">
+                  {s.keys.map((k) => (
+                    <Kbd key={k}>{k}</Kbd>
+                  ))}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Menu>
+      </div>
+    </div>
+  )
+}
+
 export default function GitTab({ project: p }: { project: Project }) {
   const qc = useQueryClient()
   const patch = usePatchProject()
@@ -232,6 +374,7 @@ export default function GitTab({ project: p }: { project: Project }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent?.n, p.id])
   const [committing, setCommitting] = useState(false)
+  const [commitHost, setCommitHost] = useState<HTMLDivElement | null>(null)
 
   const status = useQuery({
     queryKey: ['git', p.id, 'status'],
@@ -243,6 +386,14 @@ export default function GitTab({ project: p }: { project: Project }) {
   useEffect(() => {
     if (status.data && status.data.files.length === 0) setPicked(null)
   }, [status.data])
+  // Sin archivo elegido se abre el primero (los conflictos antes): el diff nunca queda vacío.
+  useEffect(() => {
+    if (picked || !status.data?.files.length) return
+    const fs = status.data.files
+    // Mismos criterios que las listas: un conflicto solo aparece del lado sin preparar.
+    const first = fs.find((f) => f.kind === 'U' && f.unstaged) ?? fs.find((f) => f.unstaged) ?? fs.find((f) => f.staged && f.kind !== 'U')
+    if (first) setPicked({ path: first.path, side: first.unstaged ? 'unstaged' : 'staged' })
+  }, [picked, status.data])
 
   // El repo pudo cambiar desde fuera: si el conteo guardado no coincide, se refresca el proyecto.
   const liveCount = status.data?.files.length
@@ -370,28 +521,30 @@ export default function GitTab({ project: p }: { project: Project }) {
   const staleLock = st?.indexLockAge != null
   const runGit = (method: string, params: Record<string, unknown> | undefined, done: string): void => run.mutate({ method, params, done })
 
-  const views: { value: GitView; label: string }[] = [
-    { value: 'cambios', label: files.length ? `Cambios · ${files.length}` : 'Cambios' },
-    { value: 'historial', label: 'Historial' },
-    { value: 'grafo', label: 'Grafo' },
-    { value: 'ramas', label: 'Ramas' },
-    { value: 'stash', label: p.stashCount ? `Stash · ${p.stashCount}` : 'Stash' },
-    { value: 'worktrees', label: 'Worktrees' },
-    // Solo si el repo tiene submódulos (o si ya se está en esa vista).
-    ...(st?.hasSubmodules || view === 'submodulos' ? [{ value: 'submodulos' as GitView, label: 'Submódulos' }] : []),
-    // LFS: si el repo lo usa o hay archivos grandes entre los cambios (candidatos).
-    ...(st?.usesLfs || view === 'lfs' || files.some((f) => (f.size ?? 0) >= 50 * 1024 * 1024 && !f.lfs)
-      ? [{ value: 'lfs' as GitView, label: 'LFS' }]
-      : []),
-    { value: 'comparar', label: 'Comparar' },
-    { value: 'remotos', label: 'Remotos' },
-    { value: 'actividad', label: 'Actividad' }
+  // Vistas de todos los días en pestañas; las de mantenimiento en «Más».
+  const lfsRelevant = !!st?.usesLfs || files.some((f) => (f.size ?? 0) >= 50 * 1024 * 1024 && !f.lfs)
+  const primary: NavItem[] = [
+    { value: 'cambios', label: 'Cambios', icon: <ListChecks size={14} />, count: files.length, tone: conflicts ? 'danger' : 'default' },
+    { value: 'historial', label: 'Historial', icon: <History size={14} /> },
+    { value: 'grafo', label: 'Grafo', icon: <GitGraphIcon size={14} /> },
+    { value: 'ramas', label: 'Ramas', icon: <GitBranch size={14} /> },
+    { value: 'stash', label: 'Stash', icon: <Archive size={14} />, count: p.stashCount ?? 0 },
+    { value: 'comparar', label: 'Comparar', icon: <GitCompareArrows size={14} /> }
   ]
+  const more: NavItem[] = [
+    { value: 'worktrees', label: 'Worktrees', icon: <FolderTree size={14} />, hint: 'Varias ramas en carpetas a la vez' },
+    ...(st?.hasSubmodules || view === 'submodulos' ? [{ value: 'submodulos' as GitView, label: 'Submódulos', icon: <Boxes size={14} /> }] : []),
+    ...(lfsRelevant || view === 'lfs' ? [{ value: 'lfs' as GitView, label: 'Git LFS', icon: <HardDrive size={14} />, hint: lfsRelevant && !st?.usesLfs ? 'Hay archivos grandes sin LFS' : undefined }] : []),
+    { value: 'remotos', label: 'Remotos', icon: <Globe size={14} />, hint: 'Remotos, identidad y claves SSH' },
+    { value: 'actividad', label: 'Actividad', icon: <Activity size={14} />, hint: 'Comandos git ejecutados y su salida' }
+  ]
+  const inMore = more.find((m) => m.value === view)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-none flex-col gap-3 px-[22px] pt-4 pb-3">
+      <div className="flex flex-none flex-col gap-2.5 px-[22px] pt-3.5 pb-2.5">
         <GitToolbar p={p} st={st} dirty={files.length} busy={busy} run={runGit}
+            onNavigate={(v) => set({ gitView: v })}
             onOpenFinding={(f) => {
               setCmp((c) => ({ a: f.base, b: f.head, file: f.file, line: f.line, n: c.n + 1 }))
               set({ gitView: 'comparar' })
@@ -400,8 +553,9 @@ export default function GitTab({ project: p }: { project: Project }) {
         <RunningOps repo={p.path} />
         <ShallowNotice p={p} st={st} run={runGit} busy={busy} />
         {op && (
-          <div role="alert" className="flex flex-col gap-2.5 rounded-xl border border-warn px-3.5 py-3">
-            <div className="text-[13px] font-semibold text-warn-ink">
+          <div role="alert" className="flex flex-col gap-2 rounded-xl border border-warn bg-warn/5 px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-warn-ink">
+              <AlertTriangle size={15} aria-hidden />
               {OP_LABEL[op] ?? op} en curso
               {conflicts > 0 && ` · ${conflicts} archivo(s) en conflicto`}
             </div>
@@ -461,40 +615,62 @@ export default function GitTab({ project: p }: { project: Project }) {
             {errText(status.error)}
           </div>
         )}
-        <div className="flex items-center gap-3">
-          <Segmented value={view} onChange={(v) => set({ gitView: v })} options={views} className="flex-none" />
-          <span className="flex-1" />
-          <span className="text-[11.5px] text-muted" title="S prepara · U quita · ↑↓ navega · ⌘↩ commit · ⌘⇧↩ preparar todo y commit · ⌘L fetch · ⌘⇧L pull">
-            Atajos: S/U, ⌘↩, ⌘L
-          </span>
-        </div>
       </div>
+      <GitNav
+        view={view}
+        primary={primary}
+        more={more}
+        inMore={inMore}
+        fileLabel={view === 'archivo' && fileView ? fileView.file.split('/').pop()! : null}
+        onChange={(v) => set({ gitView: v })}
+      />
 
       {view === 'cambios' ? (
-        <div className="flex min-h-0 flex-1 border-t border-line">
+        <div className="flex min-h-0 flex-1">
           <div className="flex min-h-0 flex-none flex-col" style={{ width: split }}>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col">
               {files.length === 0 && st ? (
-                <div className="m-3 flex items-center gap-2 rounded-xl border border-ok-line bg-ok-bg px-3.5 py-3 text-[13px] font-medium text-ok">
-                  <span aria-hidden className="size-[7px] rounded-full bg-ok" />
-                  Árbol de trabajo limpio
+                <div className="m-3 flex flex-col items-start gap-1.5 rounded-xl border border-ok-line bg-ok-bg px-3.5 py-3">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-ok">
+                    <CheckCircle2 size={15} aria-hidden /> Árbol de trabajo limpio
+                  </div>
+                  <div className="text-[12px] leading-relaxed text-sub">
+                    {st.upstream && st.ahead > 0
+                      ? `Tienes ${st.ahead} commit(s) sin enviar a ${st.upstream}.`
+                      : st.upstream && st.behind > 0
+                        ? `${st.upstream} tiene ${st.behind} commit(s) que aún no trajiste.`
+                        : p.lastCommitMsg
+                          ? `Último commit: ${p.lastCommitMsg}`
+                          : 'No hay nada pendiente.'}
+                  </div>
+                  <button type="button" onClick={() => set({ gitView: 'historial' })} className="border-0 bg-transparent p-0 text-[12px] font-medium text-link hover:underline">
+                    Ver historial →
+                  </button>
                 </div>
               ) : (
-                <>
-                  <OrigFiles p={p} run={runGit} busy={busy} />
-                  <StagingLists p={p} files={files} picked={picked} setPicked={setPicked} run={runGit} busy={busy} onOpenFile={(f) => openFile(f)} />
-                </>
+                <StagingLists
+                  p={p}
+                  files={files}
+                  picked={picked}
+                  setPicked={setPicked}
+                  run={runGit}
+                  busy={busy}
+                  onOpenFile={(f) => openFile(f)}
+                  top={<OrigFiles p={p} run={runGit} busy={busy} />}
+                />
               )}
             </div>
-            <GitCommitBox p={p} st={st} files={files} busy={busy} setBusy={setCommitting} run={runGit} />
+            <GitCommitBox p={p} st={st} files={files} busy={busy} setBusy={setCommitting} run={runGit} panelHost={commitHost} />
           </div>
           <Splitter width={split} onChange={(w) => set({ gitSplit: w })} />
           <div className="min-h-0 min-w-0 flex-1">
             <ChangesDiff p={p} picked={picked} files={files} run={runGit} busy={busy} />
           </div>
+          {/* Panel de commit: lo monta GitCommitBox aquí cuando se abre. */}
+          <div ref={setCommitHost} className="flex min-h-0 flex-none" />
         </div>
       ) : view === 'historial' || view === 'grafo' ? null : view === 'ramas' ? (
-        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col">
           <GitBranches
             p={p}
             run={runGit}
@@ -512,27 +688,27 @@ export default function GitTab({ project: p }: { project: Project }) {
           />
         </div>
       ) : view === 'stash' ? (
-        <div className="flex min-h-0 flex-1 border-t border-line">
+        <div className="flex min-h-0 flex-1">
           <GitStash p={p} run={runGit} busy={busy} dirty={files.length} provider={provider} model={model} />
         </div>
       ) : view === 'worktrees' ? (
-        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col">
           <GitWorktrees p={p} run={runGit} busy={busy} onOpenProject={(id) => select(id, 'git')} />
         </div>
       ) : view === 'lfs' ? (
-        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col">
           <GitLfs p={p} st={st} run={runGit} busy={busy} />
         </div>
       ) : view === 'submodulos' ? (
-        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col">
           <GitSubmodules p={p} run={runGit} busy={busy} />
         </div>
       ) : view === 'comparar' ? (
-        <div className="flex min-h-0 flex-1 border-t border-line">
+        <div className="flex min-h-0 flex-1">
           <GitCompare key={cmp.n} p={p} a={cmp.a} b={cmp.b} file={cmp.file} line={cmp.line} />
         </div>
       ) : view === 'archivo' && fileView ? (
-        <div className="flex min-h-0 flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col">
           <GitFileView
             p={p}
             key={`${fileView.file}:${fileView.rev ?? ''}:${fileView.line ?? ''}`}
@@ -547,7 +723,7 @@ export default function GitTab({ project: p }: { project: Project }) {
           />
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pb-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-[22px] pt-3 pb-6">
           {view === 'archivo' && <div className="pt-4 text-[13px] text-muted">Elige un archivo desde Cambios o Historial.</div>}
           {view === 'remotos' && <GitRemotes p={p} busy={busy} run={runGit} />}
           {view === 'actividad' && <ActivityPanel repo={p.path} projectId={p.id} open />}
@@ -555,7 +731,7 @@ export default function GitTab({ project: p }: { project: Project }) {
       )}
       {/* Grafo queda montado (oculto) al ver el detalle de un commit: conserva filtros, scroll y selección. */}
       {graphMounted && (
-        <div className={`min-h-0 flex-1 flex-col border-t border-line ${view === 'grafo' ? 'flex' : 'hidden'}`}>
+        <div className={`min-h-0 flex-1 flex-col ${view === 'grafo' ? 'flex' : 'hidden'}`}>
           <GitGraph
             p={p}
             run={runGit}
@@ -589,7 +765,7 @@ export default function GitTab({ project: p }: { project: Project }) {
       )}
       {dialog?.kind === 'interactive' && <InteractiveRebase p={p} base={dialog.base} run={runGit} onClose={() => setDialog(null)} />}
       {historyMounted && (
-        <div className={`min-h-0 flex-1 border-t border-line ${view === 'historial' ? 'flex' : 'hidden'}`}>
+        <div className={`min-h-0 flex-1 ${view === 'historial' ? 'flex' : 'hidden'}`}>
           <GitHistory
             p={p}
             run={runGit}

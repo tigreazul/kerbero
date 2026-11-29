@@ -88,10 +88,15 @@ pub async fn group(ctx: &Arc<Ctx>, group: Option<&str>, days: u32) -> Result<Act
     if !(1..=3660).contains(&days) {
         bail!("rango de días inválido");
     }
+    // Un entorno abarca también sus subentornos.
+    let names = match group {
+        Some(g) => Some(db::group_and_children(&ctx.pool, g).await?),
+        None => None,
+    };
     let list: Vec<db::Project> = db::projects(&ctx.pool)
         .await?
         .into_iter()
-        .filter(|p| p.has_git && !p.missing && group.is_none_or(|g| p.group_name == g))
+        .filter(|p| p.has_git && !p.missing && names.as_ref().is_none_or(|n| n.contains(&p.group_name)))
         .collect();
     let sem = Arc::new(Semaphore::new(4));
     let mut set = tokio::task::JoinSet::new();

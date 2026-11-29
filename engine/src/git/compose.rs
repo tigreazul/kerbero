@@ -495,7 +495,8 @@ async fn apply_locked(path: &str, fp: &str, groups: &[Group]) -> Result<Applied>
     let mut seen = HashSet::new();
     let mut plan: Vec<(String, Vec<usize>)> = Vec::new();
     for gr in groups {
-        let msg = gr.message.trim();
+        let cleaned = super::work::strip_ai_coauthors(&gr.message);
+        let msg = cleaned.trim();
         if gr.units.is_empty() {
             continue;
         }

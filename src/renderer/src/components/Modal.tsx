@@ -7,12 +7,15 @@ export default function Modal({
   label,
   onClose,
   children,
-  width = 540
+  width = 540,
+  bare = false
 }: {
   label: string
   onClose: () => void
   children: ReactNode
   width?: number
+  /** Sin padding ni scroll propio: el contenido arma su layout (p. ej. Ajustes). */
+  bare?: boolean
 }) {
   // Pila de modales: Escape cierra solo el de arriba.
   const id = useRef(Symbol('modal'))
@@ -42,7 +45,9 @@ export default function Modal({
         aria-label={label}
         onMouseDown={(e) => e.stopPropagation()}
         style={{ maxWidth: width }}
-        className="flex max-h-full w-full flex-col gap-3.5 overflow-y-auto rounded-2xl bg-card p-[22px] shadow-[0_30px_80px_-20px_rgba(20,24,30,.5)]"
+        className={`flex max-h-full w-full flex-col rounded-2xl bg-card shadow-[0_30px_80px_-20px_rgba(20,24,30,.5)] ${
+          bare ? 'overflow-hidden' : 'gap-3.5 overflow-y-auto p-[22px]'
+        }`}
       >
         {children}
       </div>

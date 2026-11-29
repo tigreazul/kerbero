@@ -9,6 +9,7 @@ import { useCatalog } from '../lib/queries'
 import { useStore } from '../lib/store'
 import { BulkBranchDialog, BulkCommitDialog } from './BulkDialogs'
 import { Button, Dot, Segmented } from './ui'
+import { groupColor } from '../lib/groups'
 
 type TabId = 'dirty' | 'enviar' | 'traer' | 'operacion' | 'sinremoto'
 type Op = 'fetch' | 'pull' | 'push' | 'branch' | 'commit'
@@ -44,7 +45,7 @@ export default function ChangesView() {
   const projects = (data?.projects ?? []).filter((p) => p.hasGit && !p.missing)
   const def = TABS.find((t) => t.id === tab)!
   const rows = projects.filter(def.test)
-  const color = (g: string): string => data?.groups.find((x) => x.name === g)?.color ?? '#636b78'
+  const color = (g: string): string => groupColor(data?.groups ?? [], g)
   const selected = rows.filter((p) => picked[p.id])
   const fetchable = projects.filter((p) => p.upstream && p.status !== 'archivado')
   const lastFetch = Math.max(0, ...projects.map((p) => p.lastFetchAt ?? 0))

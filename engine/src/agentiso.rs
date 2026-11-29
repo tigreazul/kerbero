@@ -115,7 +115,7 @@ pub async fn commit_turn(dir: &str, message: &str) -> Result<bool> {
     }
     let mut args = ident_args(dir).await;
     // Sin hooks: el worktree no tiene dependencias instaladas (husky, lint-staged…).
-    args.extend(["commit".into(), "-q".into(), "--no-verify".into(), "-m".into(), message.to_string()]);
+    args.extend(["commit".into(), "-q".into(), "--no-verify".into(), "-m".into(), git::work::strip_ai_coauthors(message)]);
     write(dir, &args).await?;
     Ok(true)
 }

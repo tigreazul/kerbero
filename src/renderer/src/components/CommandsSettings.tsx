@@ -8,6 +8,7 @@ import { useCatalog } from '../lib/queries'
 import { useStore } from '../lib/store'
 import Modal from './Modal'
 import { Button, SectionLabel, Segmented } from './ui'
+import { groupOptions } from '../lib/groups'
 
 const field =
   'w-full rounded-lg border border-line-strong bg-card px-2.5 py-[6px] text-[12.5px] text-ink outline-none placeholder:text-muted focus:border-focus'
@@ -165,9 +166,9 @@ function Editor({
                 className="rounded-lg border border-line-strong bg-card px-2.5 py-[6px] text-[12.5px] outline-none focus:border-focus"
               >
                 {!d.group && <option value="">Elige un grupo</option>}
-                {groups.map((g) => (
+                {groupOptions(groups).map((g) => (
                   <option key={g.name} value={g.name}>
-                    {g.name}
+                    {g.label}
                   </option>
                 ))}
               </select>
@@ -244,7 +245,7 @@ export default function CommandsSettings({ project }: { project?: Project }) {
     name,
     command,
     scope: project ? 'project' : 'global',
-    group: project?.groupName ?? catalog?.groups[0]?.name ?? '',
+    group: (project ? project.groupName : catalog?.groups[0]?.name) ?? '',
     projectTarget: project ? String(project.id) : ''
   })
 
@@ -254,7 +255,7 @@ export default function CommandsSettings({ project }: { project?: Project }) {
       name: c.name,
       command: c.command,
       scope: c.scope === 'repo' ? 'global' : c.scope,
-      group: c.scope === 'group' ? c.target : (project?.groupName ?? catalog?.groups[0]?.name ?? ''),
+      group: c.scope === 'group' ? c.target : ((project ? project.groupName : catalog?.groups[0]?.name) ?? ''),
       projectTarget: c.scope === 'project' ? c.target : project ? String(project.id) : ''
     })
 

@@ -242,7 +242,7 @@ const Code = memo(function Code({
     const r: Range[] = []
     for (const s of d) {
       if (s.changed) {
-        r.push({ s: at, e: at + s.text.length, cls: side === 'a' ? 'bg-danger-line rounded-[2px]' : 'bg-ok-line rounded-[2px]' })
+        r.push({ s: at, e: at + s.text.length, cls: side === 'a' ? 'bg-diff-del-word rounded-[2px]' : 'bg-diff-add-word rounded-[2px]' })
         changed += s.text.length
       }
       at += s.text.length
@@ -274,9 +274,11 @@ const Code = memo(function Code({
 
 // ── Celdas ─────────────────────────────────────────────────────────────
 
-const lineBg = (k: DiffLine['kind'] | undefined): string => (k === 'add' ? 'bg-ok-bg' : k === 'del' ? 'bg-danger-bg' : '')
+const lineBg = (k: DiffLine['kind'] | undefined): string => (k === 'add' ? 'bg-diff-add' : k === 'del' ? 'bg-diff-del' : '')
+/** Medianil (números de línea): un tono más fuerte que la línea. */
+const gutterBg = (k: DiffLine['kind'] | undefined): string => (k === 'add' ? 'bg-diff-add-gutter' : k === 'del' ? 'bg-diff-del-gutter' : '')
 const signOf = (k: DiffLine['kind']): string => (k === 'add' ? '+' : k === 'del' ? '−' : ' ')
-const signCls = (k: DiffLine['kind']): string => (k === 'add' ? 'text-ok' : k === 'del' ? 'text-danger' : 'text-muted')
+const signCls = (k: DiffLine['kind']): string => (k === 'add' ? 'text-diff-add-ink' : k === 'del' ? 'text-diff-del-ink' : 'text-muted')
 
 interface CellCtx {
   path: string
@@ -290,10 +292,10 @@ interface CellCtx {
 
 function Gutter({ k, line, selected, ctx, enabled }: { k: string; line: DiffLine | undefined; selected: boolean; ctx: CellCtx; enabled: boolean }) {
   const change = !!line && (line.kind === 'add' || line.kind === 'del')
-  if (!ctx.selectable || !change || !enabled) return <div className={lineBg(line?.kind)} />
+  if (!ctx.selectable || !change || !enabled) return <div className={gutterBg(line?.kind)} />
   const no = line.kind === 'add' ? line.newNo : line.oldNo
   return (
-    <div className={`flex items-start justify-center ${lineBg(line.kind)}`}>
+    <div className={`flex items-start justify-center ${gutterBg(line.kind)}`}>
       <button
         type="button"
         role="checkbox"
@@ -328,7 +330,7 @@ function LineNo({ n, line, onClick }: { n: number | null; line: DiffLine | undef
     <div
       onMouseDown={onClick ? (e) => e.preventDefault() : undefined}
       onClick={onClick}
-      className={`min-w-9 px-1.5 text-right text-muted tabular-nums ${lineBg(line?.kind)} ${onClick ? 'cursor-pointer hover:text-ink' : ''}`}
+      className={`min-w-9 px-1.5 text-right text-muted tabular-nums ${gutterBg(line?.kind)} ${onClick ? 'cursor-pointer hover:text-ink' : ''}`}
     >
       {n ?? ''}
     </div>
@@ -1015,7 +1017,7 @@ export default function DiffViewer({
     <div ref={root} tabIndex={-1} onKeyDown={onKey} className="relative flex h-full min-h-0 flex-col outline-none">
       {/* Barra superior */}
       <div className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line-soft px-3 py-1.5 text-[12px]">
-        {title != null && <div className="min-w-0 flex-1 truncate font-medium">{title}</div>}
+        {title != null && <div className="min-w-[180px] flex-1 basis-[220px] truncate font-medium">{title}</div>}
         <div className={`flex flex-wrap items-center gap-1 ${title == null ? 'flex-1' : ''}`}>
           <Segmented
             value={prefs.split ? 'split' : 'unified'}

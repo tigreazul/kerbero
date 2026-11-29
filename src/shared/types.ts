@@ -36,6 +36,12 @@ export type GitOpState = 'merge' | 'rebase' | 'am' | 'cherry-pick' | 'revert' | 
 export interface Group {
   name: string
   color: string
+  /** Entorno que lo contiene; null = entorno de primer nivel. */
+  parent: string | null
+  /** Creado a mano: se conserva aunque no tenga proyectos. */
+  custom: boolean
+  /** Carpeta raíz si el entorno se importó desde una carpeta. */
+  path: string | null
 }
 
 export interface Root {
@@ -227,6 +233,8 @@ export interface KerberoApi {
   getZoom(): Promise<number>
   /** Diálogo para elegir un archivo (patches); devuelve la ruta o null. */
   pickFile(): Promise<string | null>
+  /** Ruta en disco de un `File` soltado desde Finder ('' si no tiene). */
+  pathForFile(file: File): string
 }
 
 export interface EditorInfo {
@@ -721,4 +729,26 @@ export interface LfsLock {
   path: string
   owner: string
   lockedAt: string
+}
+
+/** Subcarpeta candidata a proyecto (fs.listDirs). */
+export interface DirEntry {
+  name: string
+  path: string
+  isProject: boolean
+  hasGit: boolean
+  tech: string
+  /** Entorno en el que ya está en la lista ('' = sin entorno); null/undefined si no está. */
+  inGroup?: string | null
+}
+
+export interface DirListing {
+  path: string
+  name: string
+  /** La carpeta misma parece un proyecto (tiene package.json, .git…). */
+  isProject: boolean
+  inGroup?: string | null
+  /** Entorno que ya tiene esta carpeta como raíz (una carpeta es raíz de un solo entorno). */
+  rootOf?: string | null
+  dirs: DirEntry[]
 }

@@ -421,7 +421,8 @@ pub async fn rebase_interactive(path: &str, base: &str, todo: &[TodoItem]) -> Re
         lines.push(format!("{action} {}", t.hash));
         // Mensajes nuevos: con exec + commit --amend -F (archivo), sin pasar texto por el shell.
         let next_is_meld = todo[i + 1..].iter().find(|n| n.action != "drop").is_some_and(|n| n.action == "squash" || n.action == "fixup");
-        let msg = t.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let cleaned = t.message.as_deref().map(super::work::strip_ai_coauthors);
+        let msg = cleaned.as_deref().map(str::trim).filter(|m| !m.is_empty());
         let wants_msg = t.action == "reword" || t.action == "squash";
         if let (true, Some(m)) = (wants_msg, msg) {
             if !next_is_meld {

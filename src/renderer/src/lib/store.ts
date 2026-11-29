@@ -1,11 +1,15 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { Theme } from './theme'
+import type { DiffColors, Theme } from './theme'
 
-export type Rail = 'proyectos' | 'cambios' | 'buscar' | 'ajustes'
+export type Rail = 'proyectos' | 'cambios' | 'buscar'
+/** Sección del diálogo de Ajustes. */
+export type SettingsSection = 'general' | 'carpetas' | 'git' | 'ia' | 'ssh' | 'comandos' | 'acerca'
 export type Tab = 'agente' | 'terminal' | 'git' | 'info'
 export type View = 'todos' | 'activo' | 'pausado' | 'archivado' | 'dirty' | 'enviar' | 'traer' | 'sinremoto' | 'operacion'
 export type Sort = 'reciente' | 'nombre'
+/** Qué abre «Agregar»: entorno nuevo o una de las formas de agregar un proyecto. */
+export type AddMode = 'entorno' | 'proyecto' | 'clonar' | 'nuevo'
 export type GitView =
   | 'cambios'
   | 'historial'
@@ -57,15 +61,22 @@ interface Toast {
 
 interface State {
   rail: Rail
+  /** Diálogo de Ajustes abierto en esa sección (null = cerrado). */
+  settings: SettingsSection | null
   tab: Tab
   selectedId: number | null
   view: View
   sort: Sort
   q: string
   collapsed: Record<string, boolean>
+  /** Entorno abierto en el acordeón de la barra (null = sección Proyectos). */
+  envOpen: string | null
+  /** Proyectos-carpeta desplegados (muestran su historial de sesiones). */
+  projOpen: Record<number, boolean>
   provider: string | null
   ollamaModel: string | null
-  adding: boolean
+  /** Diálogo de agregar abierto (false = cerrado). */
+  adding: false | AddMode
   sessions: TermSession[]
   activeSession: Record<number, string>
   /** Sesión de agente abierta por proyecto (null = nueva sesión). */
@@ -74,12 +85,16 @@ interface State {
   /** Adjuntar contexto git a cada mensaje del agente, por proyecto. */
   agentGitContext: Record<number, boolean>
   theme: Theme
+  /** Paleta de colores del diff. */
+  diffColors: DiffColors
   sidebarCollapsed: boolean
   panelCollapsed: boolean
   /** Subvista de la pestaña Git. */
   gitView: GitView
   /** Ancho (px) del panel de archivos en Git › Cambios. */
   gitSplit: number
+  /** Cómo se listan los archivos con cambios: árbol de carpetas o lista plana. */
+  gitFileLayout: 'tree' | 'list'
   toasts: Toast[]
   /** Pedido pendiente para la pestaña Git (cada consumidor atiende sus tipos y lo borra). */
   gitIntent: { projectId: number; n: number; at: number; intent: GitIntent } | null
@@ -98,12 +113,15 @@ export const useStore = create<State>()(
   persist(
     (set, get) => ({
       rail: 'proyectos',
+      settings: null,
       tab: 'agente',
       selectedId: null,
       view: 'todos',
       sort: 'reciente',
       q: '',
       collapsed: {},
+      envOpen: null,
+      projOpen: {},
       provider: null,
       ollamaModel: null,
       adding: false,
@@ -113,10 +131,12 @@ export const useStore = create<State>()(
       agentModel: '',
       agentGitContext: {},
       theme: 'system',
+      diffColors: 'suave',
       sidebarCollapsed: false,
       panelCollapsed: false,
       gitView: 'cambios',
       gitSplit: 400,
+      gitFileLayout: 'tree',
       toasts: [],
       gitIntent: null,
       openGit: (projectId, intent) =>
@@ -148,16 +168,20 @@ export const useStore = create<State>()(
         view: s.view,
         sort: s.sort,
         collapsed: s.collapsed,
+        envOpen: s.envOpen,
+        projOpen: s.projOpen,
         provider: s.provider,
         ollamaModel: s.ollamaModel,
         agentSession: s.agentSession,
         agentModel: s.agentModel,
         agentGitContext: s.agentGitContext,
         theme: s.theme,
+        diffColors: s.diffColors,
         sidebarCollapsed: s.sidebarCollapsed,
         panelCollapsed: s.panelCollapsed,
         gitView: s.gitView,
-        gitSplit: s.gitSplit
+        gitSplit: s.gitSplit,
+        gitFileLayout: s.gitFileLayout
       })
     }
   )

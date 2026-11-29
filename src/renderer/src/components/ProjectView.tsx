@@ -26,7 +26,8 @@ export default function ProjectView({ project }: { project: Project }) {
           <Folder size={16} strokeWidth={1.8} className="flex-none text-sub" />
           <span className="truncate text-[14px] font-semibold">{project.name}</span>
           <span className="flex-none text-[12.5px] text-muted">
-            {project.groupName} · {project.tech}
+            {project.groupName ? `${project.groupName} · ` : ''}
+            {project.tech}
           </span>
         </div>
         <Segmented value={tab} options={tabs} onChange={(t) => set({ tab: t })} className="flex-none" />

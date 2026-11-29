@@ -1,47 +1,36 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ExternalLink, GitBranch, Redo2, Undo2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  FileDiff,
+  GitBranch,
+  GitBranchPlus,
+  GitCompareArrows,
+  GitPullRequest,
+  Globe,
+  MoreHorizontal,
+  Redo2,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Undo2
+} from 'lucide-react'
+import { useEffect, useState } from 'react'
 import type { GitRemote, GitStatus, Project, PullMode, UndoInfo } from '@shared/types'
 import { errText, fmtAgo, rpc } from '../lib/api'
 import { PULL_LABEL, useGitPrefs } from '../lib/git'
-import { useStore, INTENT_TTL } from '../lib/store'
+import { type GitView, useStore, INTENT_TTL } from '../lib/store'
 import BranchReview, { type OpenFinding } from './BranchReview'
 import PrTextDialog from './PrTextDialog'
 import { ApplyPatchDialog } from './PatchDialogs'
-import { Button } from './ui'
+import { Button, IconButton, Menu, MenuItem, MenuLabel, MenuSep } from './ui'
 
 export type RunGit = (method: string, params: Record<string, unknown> | undefined, done: string) => void
-
-/** Menú desplegable anclado al botón; se cierra al hacer clic fuera. */
-function Menu({ open, onClose, children, width = 'w-64' }: { open: boolean; onClose: () => void; children: ReactNode; width?: string }) {
-  if (!open) return null
-  return (
-    <>
-      <div className="fixed inset-0 z-10" onClick={onClose} />
-      <div
-        role="menu"
-        className={`absolute top-9 right-0 z-20 ${width} rounded-[10px] border border-field bg-card p-1.5 font-sans font-normal text-ink shadow-[0_12px_32px_-12px_rgba(20,24,30,.35)]`}
-      >
-        {children}
-      </div>
-    </>
-  )
-}
-
-function Item({ children, onClick, disabled, hint }: { children: ReactNode; onClick: () => void; disabled?: boolean; hint?: string }) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      disabled={disabled}
-      onClick={onClick}
-      className="block w-full rounded-md border-0 bg-transparent px-2 py-1.5 text-left text-[12.5px] enabled:hover:bg-hover disabled:opacity-50"
-    >
-      {children}
-      {hint && <span className="mt-0.5 block text-[11.5px] text-muted">{hint}</span>}
-    </button>
-  )
-}
 
 function PushDialog({ p, st, onClose, run }: { p: Project; st: GitStatus | undefined; onClose: () => void; run: RunGit }) {
   const remotes = useQuery({ queryKey: ['git', p.id, 'remotes'], queryFn: () => rpc<GitRemote[]>('git.remotes', { projectId: p.id }) })
@@ -146,14 +135,16 @@ function PushDialog({ p, st, onClose, run }: { p: Project; st: GitStatus | undef
   )
 }
 
-/** Cabecera de la pestaña Git: rama, estado remoto y acciones de red. */
+/** Cabecera de la pestaña Git: selector de rama, estado frente al upstream, sincronización (con la
+ *  acción sugerida resaltada), deshacer/rehacer y un menú «más» con IA, web y patches. */
 export default function GitToolbar({
   p,
   st,
   dirty,
   busy,
   run,
-  onOpenFinding
+  onOpenFinding,
+  onNavigate
 }: {
   p: Project
   st: GitStatus | undefined
@@ -162,10 +153,12 @@ export default function GitToolbar({
   run: RunGit
   /** Abre un hallazgo de la revisión con IA en la comparación (base → head, archivo y línea). */
   onOpenFinding?: OpenFinding
+  /** Ir a otra vista de la pestaña Git (ramas, remotos, actividad). */
+  onNavigate?: (v: GitView) => void
 }) {
   const toast = useStore((s) => s.toast)
   const prefs = useGitPrefs()
-  const [menu, setMenu] = useState<'pull' | 'push' | 'branch' | 'web' | null>(null)
+  const [menu, setMenu] = useState<'pull' | 'push' | 'branch' | 'more' | null>(null)
   const [patchDialog, setPatchDialog] = useState(false)
   const [pushDialog, setPushDialog] = useState(false)
   const [aiDialog, setAiDialog] = useState<'review' | 'pr' | null>(null)
@@ -273,169 +266,304 @@ export default function GitToolbar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent?.n, p.id, !!st, remotes.isFetched, undo.isFetched])
 
-  const split = 'rounded-l-lg rounded-r-none border-r-0'
-  const caret = 'rounded-l-none rounded-r-lg px-1.5'
+  const ahead = st?.ahead ?? 0
+  const behind = st?.behind ?? 0
+  // Acción sugerida: lo que normalmente toca hacer ahora con la rama (se pinta como botón primario).
+  const suggested: 'pull' | 'push' | null = !st || st.opState
+    ? null
+    : hasUpstream && behind > 0
+      ? 'pull'
+      : hasRemote && (ahead > 0 || (!hasUpstream && st.hasCommits))
+        ? 'push'
+        : null
+  const [branchQ, setBranchQ] = useState('')
+  const branchList = (branches.data ?? []).filter((b) => b.toLowerCase().includes(branchQ.trim().toLowerCase()))
+  const fetchAge = p.lastFetchAt ? fmtAgo(p.lastFetchAt) : null
+
+  const split = 'rounded-r-none'
+  const caret = 'rounded-l-none border-l-0 px-1.5'
+  const openMenu = (m: typeof menu): void => {
+    setBranchQ('')
+    setMenu(menu === m ? null : m)
+  }
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="relative flex items-center gap-2 font-mono text-[12.5px] font-medium text-ink-2">
-        <GitBranch size={14} strokeWidth={2} className="flex-none" />
-        <span className="truncate">{st?.branch ?? p.branch ?? 'sin rama'}</span>
-        {st?.upstream ? (
-          <span className="font-normal text-muted" title={`upstream: ${st.upstream}`}>
-            ↑{st.ahead} ↓{st.behind}
-          </span>
-        ) : (
-          st && <span className="font-normal text-muted">sin upstream</span>
-        )}
-        <span className="flex-1" />
-
-        <Button
-          size="sm"
-          disabled={busy || !!st?.opState || !undo.data?.undo}
-          aria-label="Deshacer"
-          title={undo.data?.undo ? `Deshacer: ${undo.data.undo}` : 'Nada que deshacer'}
-          onClick={doUndo}
+    <div className="@container flex items-center gap-2">
+      {/* Rama actual: abre el selector con búsqueda. */}
+      <div className="relative min-w-0 flex-shrink">
+        <button
+          type="button"
+          disabled={busy}
+          aria-expanded={menu === 'branch'}
+          aria-haspopup="menu"
+          title="Cambiar de rama"
+          onClick={() => openMenu('branch')}
+          className="flex w-full max-w-[340px] min-w-0 items-center gap-1.5 rounded-lg border border-line-strong bg-card py-[5px] pr-2 pl-2.5 font-mono text-[12.5px] font-semibold text-ink enabled:hover:bg-hover disabled:opacity-60"
         >
-          <Undo2 size={13} />
-        </Button>
-        <Button
-          size="sm"
-          disabled={busy || !!st?.opState || !undo.data?.redo}
-          aria-label="Rehacer"
-          title={undo.data?.redo ? `Rehacer: ${undo.data.redo}` : 'Nada que rehacer'}
-          onClick={doRedo}
-        >
-          <Redo2 size={13} />
-        </Button>
-        <Button size="sm" disabled={busy || !hasRemote} title="Traer cambios de todos los remotos (sin tocar tu rama)" onClick={doFetch}>
-          Fetch
-        </Button>
-
-        <div className="relative flex">
-          <Button
-            size="sm"
-            className={split}
-            disabled={busy || !hasUpstream}
-            title={hasUpstream ? PULL_LABEL[mode] : 'La rama no tiene upstream'}
-            onClick={() => pull(mode)}
-          >
-            Pull
-          </Button>
-          <Button size="sm" className={caret} disabled={busy || !hasUpstream} aria-label="Opciones de pull" aria-expanded={menu === 'pull'} onClick={() => setMenu(menu === 'pull' ? null : 'pull')}>
-            <ChevronDown size={13} />
-          </Button>
-          <Menu open={menu === 'pull'} onClose={close}>
-            {(['ff-only', 'merge', 'rebase'] as PullMode[]).map((m) => (
-              <Item key={m} onClick={() => pull(m)}>
-                {PULL_LABEL[m]}
-                {m === mode && <span className="ml-1.5 text-[11px] text-muted">(por defecto)</span>}
-              </Item>
+          <GitBranch size={14} strokeWidth={2.2} className="flex-none text-sub" aria-hidden />
+          <span className="truncate">{st?.branch ?? p.branch ?? 'HEAD separado'}</span>
+          <ChevronDown size={13} className="flex-none text-muted" aria-hidden />
+        </button>
+        <Menu open={menu === 'branch'} onClose={close} width="w-72" align="left">
+          <div className="relative mb-1">
+            <Search size={13} className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted" aria-hidden />
+            <input
+              autoFocus
+              value={branchQ}
+              onChange={(e) => setBranchQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') close()
+                if (e.key === 'Enter' && branchList[0] && branchList[0] !== st?.branch) void switchTo(branchList[0])
+              }}
+              placeholder="Buscar rama…"
+              aria-label="Buscar rama"
+              className="w-full rounded-md border border-line-strong bg-surface py-1.5 pr-2 pl-7 text-[12.5px] outline-none focus:border-focus"
+            />
+          </div>
+          <div className="max-h-64 overflow-y-auto">
+            {branchList.map((b) => (
+              <button
+                key={b}
+                type="button"
+                role="menuitem"
+                disabled={b === st?.branch}
+                onClick={() => void switchTo(b)}
+                className={`flex w-full items-center gap-2 truncate rounded-md border-0 px-2 py-1.5 text-left font-mono text-[12px] ${
+                  b === st?.branch ? 'bg-seg font-semibold opacity-100!' : 'bg-transparent hover:bg-hover'
+                }`}
+              >
+                <span className="w-3 flex-none text-ok">{b === st?.branch ? <Check size={12} /> : null}</span>
+                <span className="truncate">{b}</span>
+              </button>
             ))}
-            <div className="px-2 pt-1.5 pb-1 text-[11.5px] text-muted">
-              {autostash ? 'Tus cambios sin commitear se guardan y reaplican solos.' : 'Sin autostash: el pull falla si hay cambios que chocan.'}{' '}
-              Se cambia en Ajustes.
-            </div>
-          </Menu>
-        </div>
-
-        <div className="relative flex">
-          <Button
-            size="sm"
-            className={split}
-            disabled={busy || !hasRemote}
-            title={hasRemote ? undefined : 'Agrega un remoto o publica el proyecto primero'}
-            onClick={() => void push()}
+            {branches.isLoading && <div className="px-2 py-1.5 text-[12px] text-muted">Cargando…</div>}
+            {branches.data && branchList.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted">Ninguna rama coincide</div>}
+          </div>
+          <MenuSep />
+          <MenuItem
+            icon={<GitBranchPlus size={13} />}
+            onClick={() => {
+              close()
+              onNavigate?.('ramas')
+            }}
           >
-            Push
-          </Button>
-          {/* El menú se abre también sin remoto: la revisión con IA no lo necesita. */}
-          <Button size="sm" className={caret} disabled={busy} aria-label="Opciones de push" aria-expanded={menu === 'push'} onClick={() => setMenu(menu === 'push' ? null : 'push')}>
-            <ChevronDown size={13} />
-          </Button>
-          <Menu open={menu === 'push'} onClose={close}>
-            {hasRemote && (
+            Crear y gestionar ramas y tags
+          </MenuItem>
+        </Menu>
+      </div>
+
+      {/* Estado frente al upstream. */}
+      {st && (
+        hasUpstream ? (
+          <span
+            className="flex min-w-0 flex-shrink-[2] items-center gap-1.5 text-[12px] text-muted"
+            title={`Sigue a ${st.upstream}${fetchAge ? ` · último fetch ${fetchAge}` : ''}`}
+          >
+            <span className="hidden truncate font-mono @[720px]:inline">{st.upstream}</span>
+            {ahead === 0 && behind === 0 ? (
+              <span className="flex items-center gap-0.5 text-ok">
+                <Check size={12} aria-hidden /> al día
+              </span>
+            ) : (
               <>
-                <Item onClick={() => void push()}>Push a {st?.upstream ?? 'origin (nuevo upstream)'}</Item>
-                <Item
-                  onClick={() => {
-                    close()
-                    setPushDialog(true)
-                  }}
-                  hint="Otro remoto o rama, -u, tags, force-with-lease"
-                >
-                  Opciones…
-                </Item>
+                {ahead > 0 && (
+                  <span className="rounded-full bg-seg px-1.5 font-mono text-[10.5px] leading-[16px] font-semibold text-sub" title={`${ahead} commit(s) por enviar`}>
+                    ↑{ahead}
+                  </span>
+                )}
+                {behind > 0 && (
+                  <span className="rounded-full bg-warn/15 px-1.5 font-mono text-[10.5px] leading-[16px] font-semibold text-warn-ink" title={`${behind} commit(s) por traer`}>
+                    ↓{behind}
+                  </span>
+                )}
               </>
             )}
-            <Item
-              onClick={() => {
-                close()
-                setAiDialog('review')
-              }}
-              hint="Hallazgos de los commits que aún no están en la base"
-            >
-              Revisar con IA antes del push…
-            </Item>
-          </Menu>
-        </div>
-
-        <div className="relative">
-          <Button size="sm" disabled={busy} aria-expanded={menu === 'branch'} onClick={() => setMenu(menu === 'branch' ? null : 'branch')}>
-            Cambiar rama
-          </Button>
-          <Menu open={menu === 'branch'} onClose={close} width="w-60">
-            <div className="max-h-64 overflow-y-auto">
-              {(branches.data ?? []).map((b) => (
-                <button
-                  key={b}
-                  type="button"
-                  disabled={b === st?.branch}
-                  onClick={() => void switchTo(b)}
-                  className={`block w-full truncate rounded-md border-0 px-2 py-1.5 text-left font-mono text-[12px] ${
-                    b === st?.branch ? 'bg-seg font-semibold opacity-100!' : 'bg-transparent hover:bg-hover'
-                  }`}
-                >
-                  {b}
-                </button>
-              ))}
-              {branches.data?.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted">Sin ramas</div>}
-            </div>
-            <div className="my-1 border-t border-line-soft" />
-            <Item
-              onClick={() => {
-                close()
-                setPatchDialog(true)
-              }}
-              hint="Pegar o elegir un .patch y aplicarlo o crear sus commits"
-            >
-              Aplicar un patch…
-            </Item>
-          </Menu>
-        </div>
-
-        <div className="relative">
-          <Button size="sm" disabled={!hasRemote} aria-label="Abrir en el navegador" title="Abrir en GitHub / GitLab" aria-expanded={menu === 'web'} onClick={() => setMenu(menu === 'web' ? null : 'web')}>
-            <ExternalLink size={13} />
-          </Button>
-          <Menu open={menu === 'web'} onClose={close} width="w-56">
-            <Item onClick={() => void openWeb('repo')}>Abrir repositorio</Item>
-            <Item onClick={() => void openWeb('branch')}>Abrir rama actual</Item>
-            <Item onClick={() => void openWeb('compare')}>Comparar con la rama principal</Item>
-            <Item
-              onClick={() => {
-                close()
-                setAiDialog('pr')
-              }}
-            >
-              Crear PR con texto de IA…
-            </Item>
-          </Menu>
-        </div>
-      </div>
-      {p.lastFetchAt && (
-        <div className="pl-[22px] text-[11.5px] text-muted">último fetch {fmtAgo(p.lastFetchAt)}</div>
+          </span>
+        ) : (
+          <span className="flex-none rounded-full border border-dash px-2 py-[1px] text-[11.5px] text-muted">
+            {hasRemote ? 'sin publicar' : 'solo local'}
+          </span>
+        )
       )}
+      {fetchAge && <span className="hidden flex-none text-[11.5px] text-muted @[860px]:inline">· fetch {fetchAge}</span>}
+
+      <span className="flex-1" />
+
+      <div className="flex flex-none items-center gap-2">
+      <div className="flex items-center gap-1">
+        <IconButton
+          tone="ghost"
+          disabled={busy || !!st?.opState || !undo.data?.undo}
+          label={undo.data?.undo ? `Deshacer: ${undo.data.undo}` : 'Nada que deshacer'}
+          onClick={doUndo}
+        >
+          <Undo2 size={14} />
+        </IconButton>
+        <IconButton
+          tone="ghost"
+          disabled={busy || !!st?.opState || !undo.data?.redo}
+          label={undo.data?.redo ? `Rehacer: ${undo.data.redo}` : 'Nada que rehacer'}
+          onClick={doRedo}
+        >
+          <Redo2 size={14} />
+        </IconButton>
+      </div>
+      <span aria-hidden className="h-5 w-px bg-line-strong" />
+
+      <Button size="sm" disabled={busy || !hasRemote} title={`Traer de todos los remotos sin tocar tu rama (⌘L)${fetchAge ? ` · último ${fetchAge}` : ''}`} onClick={doFetch}>
+        <RefreshCw size={13} aria-hidden />
+        <span className="hidden @[620px]:inline">Fetch</span>
+      </Button>
+
+      <div className="relative flex">
+        <Button
+          size="sm"
+          variant={suggested === 'pull' ? 'primary' : 'default'}
+          className={split}
+          disabled={busy || !hasUpstream}
+          title={hasUpstream ? `${PULL_LABEL[mode]} (⌘⇧L)` : 'La rama no tiene upstream'}
+          onClick={() => pull(mode)}
+        >
+          <ArrowDown size={13} aria-hidden /> Pull{behind > 0 && <span className="font-mono">{behind}</span>}
+        </Button>
+        <Button size="sm" variant={suggested === 'pull' ? 'primary' : 'default'} className={caret} disabled={busy || !hasUpstream} aria-label="Opciones de pull" aria-expanded={menu === 'pull'} onClick={() => openMenu('pull')}>
+          <ChevronDown size={13} />
+        </Button>
+        <Menu open={menu === 'pull'} onClose={close}>
+          <MenuLabel>Modo de pull</MenuLabel>
+          {(['ff-only', 'merge', 'rebase'] as PullMode[]).map((m) => (
+            <MenuItem key={m} icon={m === mode ? <Check size={13} /> : null} onClick={() => pull(m)}>
+              {PULL_LABEL[m]}
+              {m === mode && <span className="ml-1.5 text-[11px] text-muted">(por defecto)</span>}
+            </MenuItem>
+          ))}
+          <div className="px-2 pt-1.5 pb-1 text-[11.5px] text-muted">
+            {autostash ? 'Tus cambios sin commitear se guardan y reaplican solos.' : 'Sin autostash: el pull falla si hay cambios que chocan.'}{' '}
+            Se cambia en Ajustes.
+          </div>
+        </Menu>
+      </div>
+
+      <div className="relative flex">
+        <Button
+          size="sm"
+          variant={suggested === 'push' ? 'primary' : 'default'}
+          className={split}
+          disabled={busy || !hasRemote}
+          title={hasRemote ? (hasUpstream ? `Enviar a ${st?.upstream}` : 'Publicar la rama en origin') : 'Agrega un remoto o publica el proyecto primero'}
+          onClick={() => void push()}
+        >
+          <ArrowUp size={13} aria-hidden /> {hasUpstream || !hasRemote ? 'Push' : 'Publicar'}
+          {ahead > 0 && <span className="font-mono">{ahead}</span>}
+        </Button>
+        <Button size="sm" variant={suggested === 'push' ? 'primary' : 'default'} className={caret} disabled={busy || !hasRemote} aria-label="Opciones de push" aria-expanded={menu === 'push'} onClick={() => openMenu('push')}>
+          <ChevronDown size={13} />
+        </Button>
+        <Menu open={menu === 'push'} onClose={close}>
+          <MenuItem icon={<ArrowUp size={13} />} onClick={() => void push()}>
+            Push a {st?.upstream ?? 'origin (nuevo upstream)'}
+          </MenuItem>
+          <MenuItem
+            icon={<SlidersHorizontal size={13} />}
+            onClick={() => {
+              close()
+              setPushDialog(true)
+            }}
+            hint="Otro remoto o rama, -u, tags, force-with-lease"
+          >
+            Opciones…
+          </MenuItem>
+          <MenuSep />
+          <MenuItem
+            icon={<Sparkles size={13} />}
+            onClick={() => {
+              close()
+              setAiDialog('review')
+            }}
+            hint="Hallazgos de los commits que aún no están en la base"
+          >
+            Revisar con IA antes del push…
+          </MenuItem>
+        </Menu>
+      </div>
+
+      {/* Lo menos frecuente: IA, web, patches y vistas de mantenimiento. */}
+      <div className="relative">
+        <IconButton label="Más acciones" aria-expanded={menu === 'more'} aria-haspopup="menu" onClick={() => openMenu('more')}>
+          <MoreHorizontal size={15} />
+        </IconButton>
+        <Menu open={menu === 'more'} onClose={close} width="w-72">
+          <MenuLabel>IA</MenuLabel>
+          <MenuItem
+            icon={<Sparkles size={13} />}
+            onClick={() => {
+              close()
+              setAiDialog('review')
+            }}
+            hint="Hallazgos de los commits que aún no están en la base"
+          >
+            Revisar la rama con IA…
+          </MenuItem>
+          <MenuItem
+            icon={<GitPullRequest size={13} />}
+            disabled={!hasRemote}
+            onClick={() => {
+              close()
+              setAiDialog('pr')
+            }}
+          >
+            Crear PR con texto de IA…
+          </MenuItem>
+          <MenuSep />
+          <MenuLabel>Navegador</MenuLabel>
+          <MenuItem icon={<ExternalLink size={13} />} disabled={!hasRemote} onClick={() => void openWeb('repo')}>
+            Abrir repositorio
+          </MenuItem>
+          <MenuItem icon={<GitBranch size={13} />} disabled={!hasRemote} onClick={() => void openWeb('branch')}>
+            Abrir rama actual
+          </MenuItem>
+          <MenuItem icon={<GitCompareArrows size={13} />} disabled={!hasRemote} onClick={() => void openWeb('compare')}>
+            Comparar con la rama principal
+          </MenuItem>
+          <MenuSep />
+          <MenuItem
+            icon={<FileDiff size={13} />}
+            disabled={busy}
+            onClick={() => {
+              close()
+              setPatchDialog(true)
+            }}
+            hint="Pegar o elegir un .patch y aplicarlo o crear sus commits"
+          >
+            Aplicar un patch…
+          </MenuItem>
+          {onNavigate && (
+            <>
+              <MenuItem
+                icon={<Globe size={13} />}
+                onClick={() => {
+                  close()
+                  onNavigate('remotos')
+                }}
+              >
+                Remotos e identidad
+              </MenuItem>
+              <MenuItem
+                icon={<Activity size={13} />}
+                onClick={() => {
+                  close()
+                  onNavigate('actividad')
+                }}
+              >
+                Actividad de comandos git
+              </MenuItem>
+            </>
+          )}
+        </Menu>
+      </div>
+
+      </div>
+
       {pushDialog && <PushDialog p={p} st={st} onClose={() => setPushDialog(false)} run={run} />}
       {aiDialog === 'review' && <BranchReview p={p} onClose={() => setAiDialog(null)} onOpenFinding={(f) => onOpenFinding?.(f)} />}
       {patchDialog && <ApplyPatchDialog p={p} run={run} onClose={() => setPatchDialog(false)} />}

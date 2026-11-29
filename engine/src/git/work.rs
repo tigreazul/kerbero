@@ -81,6 +81,26 @@ pub struct CommitOpts {
     pub trailers: Vec<String>,
 }
 
+/// Nombres que delatan a un asistente de IA en un trailer de co-autoría.
+const AI_MARKERS: &[&str] = &[
+    "claude", "anthropic", "copilot", "openai", "chatgpt", "codex", "gemini", "cursor", "aider", "devin", "kerbero",
+];
+
+/// Regla de Kerbero: ningún commit lleva co-autoría de una IA. Quita las líneas
+/// `Co-authored-by:` que nombran a un asistente y las firmas «Generated with …» que agregan
+/// las CLIs de agentes. Lo demás del mensaje queda igual.
+pub fn strip_ai_coauthors(message: &str) -> String {
+    let is_ai = |l: &str| {
+        let low = l.trim().to_lowercase();
+        let tagged = low.starts_with("co-authored-by:") || low.starts_with("co-author:");
+        let generated = (low.contains("generated with") || low.contains("generado con")) && AI_MARKERS.iter().any(|m| low.contains(m));
+        (tagged && AI_MARKERS.iter().any(|m| low.contains(m))) || generated
+    };
+    let kept: Vec<&str> = message.lines().filter(|l| !is_ai(l)).collect();
+    // Sin las líneas quitadas pueden quedar líneas en blanco colgando al final.
+    kept.join("\n").trim_end().to_string()
+}
+
 fn valid_trailer(t: &str) -> bool {
     let Some((k, v)) = t.split_once(':') else { return false };
     !k.is_empty()
@@ -91,7 +111,8 @@ fn valid_trailer(t: &str) -> bool {
 
 /// Commit de lo que hay en el índice (o de todo, con `all`).
 pub async fn commit(path: &str, message: &str, o: &CommitOpts) -> Result<String> {
-    let msg = message.trim();
+    let clean = strip_ai_coauthors(message);
+    let msg = clean.trim();
     if msg.is_empty() && !o.amend {
         bail!("el mensaje de commit está vacío");
     }
@@ -127,7 +148,7 @@ pub async fn commit(path: &str, message: &str, o: &CommitOpts) -> Result<String>
         Some(false) => args.push("--no-gpg-sign".into()),
         None => {}
     }
-    for t in &o.trailers {
+    for t in o.trailers.iter().filter(|t| strip_ai_coauthors(t).trim().len() == t.trim().len()) {
         args.extend(["--trailer".into(), t.trim().into()]);
     }
     write(path, &args).await
@@ -300,6 +321,14 @@ mod tests {
         assert_eq!(unquote(r#""a\tb""#), "a\tb");
         assert_eq!(unquote(r#""\303\261.txt""#), "ñ.txt");
         assert_eq!(unquote("simple.txt"), "simple.txt");
+    }
+
+    #[test]
+    fn sin_coautor_ia() {
+        let m = "feat: algo\n\nCuerpo.\n\nCo-authored-by: Claude <noreply@anthropic.com>\nCo-authored-by: Ana <ana@x.com>\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n";
+        assert_eq!(strip_ai_coauthors(m), "feat: algo\n\nCuerpo.\n\nCo-authored-by: Ana <ana@x.com>");
+        assert_eq!(strip_ai_coauthors("fix: x\n\nCo-authored-by: GitHub Copilot <c@github.com>"), "fix: x");
+        assert_eq!(strip_ai_coauthors("docs: claude.md actualizado"), "docs: claude.md actualizado");
     }
 
     #[test]

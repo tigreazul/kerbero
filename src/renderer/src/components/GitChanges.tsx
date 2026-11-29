@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { ClipboardCopy, History, Minus, MoreHorizontal, Plus, Undo2 } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { ChevronDown, ChevronRight, ClipboardCopy, Folder, History, Minus, MoreHorizontal, Plus, Search, Undo2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { FileChange, IgnoredEntry, Project } from '@shared/types'
 import { errText, rpc } from '../lib/api'
 import { useStore } from '../lib/store'
 import type { RunGit } from './GitToolbar'
-import { Button } from './ui'
+import { Button, Count, IconButton, Kbd } from './ui'
 
 export type Side = 'staged' | 'unstaged'
 export interface Picked {
@@ -17,8 +17,13 @@ const KIND_LABEL: Record<string, string> = {
   M: 'modificado', A: 'agregado', D: 'eliminado', R: 'renombrado', '?': 'nuevo', U: 'conflicto'
 }
 
-const kindColor = (k: string): string =>
-  k === 'A' || k === '?' ? 'text-ok' : k === 'D' || k === 'U' ? 'text-danger' : 'text-warn-ink'
+/** Insignia cuadrada del tipo de cambio (M, N, D, R, U…). */
+const kindBadge = (k: string): string =>
+  k === 'A' || k === '?'
+    ? 'bg-ok-bg text-ok border-ok-line'
+    : k === 'D' || k === 'U'
+      ? 'bg-danger-bg text-danger border-danger-line'
+      : 'bg-warn/15 text-warn-ink border-warn/40'
 
 export const fmtSize = (b: number): string =>
   b >= 1024 * 1024 * 1024 ? `${(b / 1024 ** 3).toFixed(1)} GB` : b >= 1024 * 1024 ? `${(b / 1024 ** 2).toFixed(1)} MB` : `${Math.round(b / 1024)} KB`
@@ -133,7 +138,8 @@ function Row({
   onDiscard,
   onKey,
   run,
-  onOpenFile
+  onOpenFile,
+  depth
 }: {
   f: FileChange
   side: Side
@@ -145,25 +151,40 @@ function Row({
   onKey: (e: KeyboardEvent<HTMLButtonElement>) => void
   run: RunGit
   onOpenFile?: (path: string) => void
+  /** En el árbol: nivel de sangría (y se muestra solo el nombre). Sin él, la ruta completa. */
+  depth?: number
 }) {
   const [menu, setMenu] = useState(false)
   const k = (side === 'staged' ? f.staged : f.unstaged) ?? f.kind
   const huge = f.size != null && f.size >= 50 * 1024 * 1024
+  const tree = depth != null
+  const name = f.path.split('/').pop()
   return (
-    <div className={`group relative flex items-center gap-2 px-2.5 py-[5px] ${active ? 'bg-sel' : 'hover:bg-hover'}`}>
-      <span title={KIND_LABEL[k]} className={`w-3.5 flex-none text-center font-mono text-[12px] font-semibold ${kindColor(k)}`}>
+    <div
+      className={`group relative flex h-7 items-center gap-2 pr-2.5 ${active ? 'bg-sel' : 'hover:bg-hover'}`}
+      style={{ paddingLeft: tree ? 10 + depth * 14 + 16 : 10 }}
+    >
+      <span
+        title={KIND_LABEL[k]}
+        className={`flex size-[17px] flex-none items-center justify-center rounded-[4px] border font-mono text-[10.5px] font-bold ${kindBadge(k)}`}
+      >
         {k === '?' ? 'N' : k}
       </span>
       <button
         type="button"
         data-file-row={side}
         onClick={onPick}
+        onDoubleClick={() => {
+          // Doble clic: lo mismo que + / − (preparar o quitar), salvo un conflicto ya preparado.
+          if (!busy && !(side === 'staged' && k === 'U')) onToggle()
+        }}
         onKeyDown={onKey}
-        title={f.origPath ? `${f.origPath} → ${f.path}` : f.path}
+        title={`${f.origPath ? `${f.origPath} → ${f.path}` : f.path}\nDoble clic: ${side === 'staged' ? 'quitar de preparados' : 'preparar'}`}
         className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-mono text-[12.5px] outline-none focus-visible:underline"
       >
-        {f.path.includes('/') && <span className="text-muted">{f.path.slice(0, f.path.lastIndexOf('/') + 1)}</span>}
-        {f.path.split('/').pop()}
+        {!tree && f.path.includes('/') && <span className="text-muted">{f.path.slice(0, f.path.lastIndexOf('/') + 1)}</span>}
+        {name}
+        {tree && f.origPath && <span className="ml-1.5 text-[11px] text-muted">← {f.origPath.split('/').pop()}</span>}
       </button>
       {f.binary && <span className="flex-none rounded bg-seg px-1 text-[10.5px] text-muted">bin</span>}
       {f.size != null && (
@@ -176,11 +197,16 @@ function Row({
         </span>
       )}
       {f.add != null && !f.binary && side === 'unstaged' && (
-        <span className="flex-none font-mono text-[11px] text-muted group-hover:hidden">
+        <span className="flex-none font-mono text-[11px] text-muted group-focus-within:invisible group-hover:invisible">
           <span className="text-ok">+{f.add}</span> <span className="text-danger">−{f.del}</span>
         </span>
       )}
-      <span className="hidden flex-none items-center gap-0.5 group-focus-within:flex group-hover:flex">
+      {/* Acciones superpuestas a la derecha: aparecer no cambia el alto ni el ancho de la fila. */}
+      <span
+        className={`absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center gap-0.5 rounded-md pl-1 group-focus-within:flex group-hover:flex ${
+          active ? 'bg-sel' : 'bg-hover'
+        }`}
+      >
         {onOpenFile && f.unstaged !== '?' && f.staged !== 'A' && (
           <button type="button" aria-label="Historial y blame" title="Historial y blame" onClick={() => onOpenFile(f.path)} className="flex size-6 items-center justify-center rounded-md border-0 bg-transparent text-sub hover:bg-card">
             <History size={13} />
@@ -196,26 +222,63 @@ function Row({
             <Undo2 size={13} />
           </button>
         )}
-        {!(side === 'staged' && k === 'U') && <button
-          type="button"
-          aria-label={side === 'staged' ? 'Quitar de preparados (U)' : 'Preparar (S)'}
-          title={side === 'staged' ? 'Quitar de preparados (U)' : 'Preparar (S)'}
-          disabled={busy}
-          onClick={onToggle}
-          className="flex size-6 items-center justify-center rounded-md border-0 bg-transparent text-ink hover:bg-card"
-        >
-          {side === 'staged' ? <Minus size={14} /> : <Plus size={14} />}
-        </button>}
+        {!(side === 'staged' && k === 'U') && (
+          <button
+            type="button"
+            aria-label={side === 'staged' ? 'Quitar de preparados (U)' : 'Preparar (S)'}
+            title={side === 'staged' ? 'Quitar de preparados (U)' : 'Preparar (S)'}
+            disabled={busy}
+            onClick={onToggle}
+            className="flex size-6 items-center justify-center rounded-md border-0 bg-transparent text-ink hover:bg-card"
+          >
+            {side === 'staged' ? <Minus size={14} /> : <Plus size={14} />}
+          </button>
+        )}
       </span>
       {menu && <IgnoreMenu f={f} run={run} onClose={() => setMenu(false)} />}
     </div>
   )
 }
 
+interface DirNode {
+  name: string
+  path: string
+  dirs: DirNode[]
+  files: FileChange[]
+}
+
+/** Arma el árbol de carpetas (carpetas primero, luego archivos, cada grupo por nombre). */
+function buildTree(list: FileChange[]): DirNode {
+  const root: DirNode = { name: '', path: '', dirs: [], files: [] }
+  for (const f of list) {
+    const parts = f.path.split('/')
+    let node = root
+    for (const part of parts.slice(0, -1)) {
+      const path = node.path ? `${node.path}/${part}` : part
+      let next = node.dirs.find((d) => d.name === part)
+      if (!next) {
+        next = { name: part, path, dirs: [], files: [] }
+        node.dirs.push(next)
+      }
+      node = next
+    }
+    node.files.push(f)
+  }
+  const sort = (n: DirNode): void => {
+    n.dirs.sort((a, b) => a.name.localeCompare(b.name))
+    n.files.sort((a, b) => a.path.localeCompare(b.path))
+    n.dirs.forEach(sort)
+  }
+  sort(root)
+  return root
+}
+
+const filesUnder = (n: DirNode): FileChange[] => [...n.files, ...n.dirs.flatMap(filesUnder)]
+
 function Ignored({ p }: { p: Project }) {
   const q = useQuery({ queryKey: ['git', p.id, 'ignored'], queryFn: () => rpc<IgnoredEntry[]>('git.ignored', { projectId: p.id }) })
   return (
-    <div className="border-t border-line-soft px-2.5 py-2">
+    <div className="px-2.5 py-2">
       {q.isLoading && <div className="text-[12px] text-muted">Cargando…</div>}
       {q.data?.length === 0 && <div className="text-[12px] text-muted">No hay archivos ignorados</div>}
       {(q.data ?? []).map((i) => (
@@ -229,7 +292,8 @@ function Ignored({ p }: { p: Project }) {
   )
 }
 
-/** Listas de archivos preparados y sin preparar, con acciones por archivo y teclado (S/U/↑/↓). */
+/** Archivos sin preparar y preparados, en árbol de carpetas o en lista (según Ajustes), con
+ *  acciones por archivo y por carpeta, teclado (S/U/↑/↓) e «Ignorados» plegado abajo. */
 export function StagingLists({
   p,
   files,
@@ -237,7 +301,8 @@ export function StagingLists({
   setPicked,
   run,
   busy,
-  onOpenFile
+  onOpenFile,
+  top
 }: {
   p: Project
   files: FileChange[]
@@ -246,11 +311,24 @@ export function StagingLists({
   run: RunGit
   busy: boolean
   onOpenFile?: (path: string) => void
+  /** Avisos que van encima de las listas (p. ej. archivos .orig). */
+  top?: ReactNode
 }) {
-  // Un conflicto se resuelve en el árbol de trabajo: solo aparece en «Cambios».
-  const staged = files.filter((f) => f.staged && f.kind !== 'U')
-  const unstaged = files.filter((f) => f.unstaged)
+  const layout = useStore((s) => s.gitFileLayout)
+  const tree = layout === 'tree'
+  // Un conflicto se resuelve en el árbol de trabajo: solo aparece en «Sin preparar».
+  const allStaged = files.filter((f) => f.staged && f.kind !== 'U')
+  const allUnstaged = files.filter((f) => f.unstaged)
+  // Filtro por ruta: con muchos archivos, las acciones masivas actúan solo sobre lo filtrado.
+  const [filter, setFilter] = useState('')
+  const fq = filter.trim().toLowerCase()
+  const match = (f: FileChange): boolean => !fq || f.path.toLowerCase().includes(fq) || !!f.origPath?.toLowerCase().includes(fq)
+  const staged = allStaged.filter(match)
+  const unstaged = allUnstaged.filter(match)
+  const filtering = !!fq
   const [showIgnored, setShowIgnored] = useState(false)
+  // Carpetas plegadas, por lado («unstaged:src/api»).
+  const [folded, setFolded] = useState<Set<string>>(new Set())
   const box = useRef<HTMLDivElement>(null)
   // Tras preparar o quitar con el teclado, el foco sigue en la misma posición de la lista.
   const refocus = useRef<{ side: Side; index: number } | null>(null)
@@ -268,10 +346,10 @@ export function StagingLists({
   // Si el archivo elegido ya no está en ese lado (se preparó o se commiteó), se sigue al otro lado.
   useEffect(() => {
     if (!picked) return
-    const here = (picked.side === 'staged' ? staged : unstaged).some((f) => f.path === picked.path)
+    const here = (picked.side === 'staged' ? allStaged : allUnstaged).some((f) => f.path === picked.path)
     if (here) return
     const other: Side = picked.side === 'staged' ? 'unstaged' : 'staged'
-    const there = (other === 'staged' ? staged : unstaged).some((f) => f.path === picked.path)
+    const there = (other === 'staged' ? allStaged : allUnstaged).some((f) => f.path === picked.path)
     setPicked(there ? { path: picked.path, side: other } : null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files])
@@ -314,7 +392,9 @@ export function StagingLists({
   const onKey = (side: Side, f: FileChange) => (e: KeyboardEvent<HTMLButtonElement>) => {
     const key = e.key.toLowerCase()
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    const index = (side === 'staged' ? staged : unstaged).indexOf(f)
+    // Posición en pantalla (en el árbol no coincide con el orden de la lista).
+    const sideRows = [...(box.current?.querySelectorAll<HTMLButtonElement>(`[data-file-row=${side}]`) ?? [])]
+    const index = sideRows.indexOf(e.currentTarget)
     if (key === 's' && side === 'unstaged') {
       e.preventDefault()
       refocus.current = { side, index }
@@ -333,84 +413,183 @@ export function StagingLists({
     }
   }
 
-  const header = (label: string, n: number, actions: React.ReactNode) => (
-    <div className="sticky top-0 z-[1] flex items-center gap-2 border-b border-line-soft bg-surface px-2.5 py-1.5">
-      <span className="flex-1 text-[12px] font-semibold text-muted">
-        {label} · {n}
+  const row = (f: FileChange, side: Side, depth?: number) => (
+    <Row
+      key={`${side}:${f.path}`}
+      f={f}
+      side={side}
+      busy={busy}
+      depth={depth}
+      active={picked?.side === side && picked.path === f.path}
+      onPick={() => setPicked({ path: f.path, side })}
+      onToggle={() => (side === 'staged' ? unstage([f]) : stage([f]))}
+      onDiscard={side === 'unstaged' && f.unstaged !== 'U' ? () => void discard([f]) : undefined}
+      onKey={onKey(side, f)}
+      run={run}
+      onOpenFile={onOpenFile}
+    />
+  )
+
+  const treeRows = (side: Side, list: FileChange[]) => {
+    const out: ReactNode[] = []
+    const walk = (n: DirNode, depth: number): void => {
+      for (const d of n.dirs) {
+        const key = `${side}:${d.path}`
+        // Con filtro todo se ve desplegado.
+        const closed = folded.has(key) && !filtering
+        const inside = filesUnder(d)
+        out.push(
+          <div
+            key={`d:${key}`}
+            className="group relative flex h-7 items-center gap-1.5 pr-2.5 text-[12.5px] hover:bg-hover"
+            style={{ paddingLeft: 10 + depth * 14 }}
+          >
+            <button
+              type="button"
+              aria-expanded={!closed}
+              title={d.path}
+              onClick={() =>
+                setFolded((s) => {
+                  const n2 = new Set(s)
+                  if (n2.has(key)) n2.delete(key)
+                  else n2.add(key)
+                  return n2
+                })
+              }
+              className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-ink-2"
+            >
+              {closed ? <ChevronRight size={13} className="flex-none text-muted" /> : <ChevronDown size={13} className="flex-none text-muted" />}
+              <Folder size={14} className="flex-none text-link" fill="currentColor" fillOpacity={closed ? 0.35 : 0.2} />
+              <span className="truncate">{d.name}</span>
+              {closed && <span className="text-[11px] text-muted">{inside.length}</span>}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={side === 'staged' ? `Quitar la carpeta ${d.path}` : `Preparar la carpeta ${d.path}`}
+              title={side === 'staged' ? `Quitar ${inside.length} archivo(s) de ${d.name}` : `Preparar ${inside.length} archivo(s) de ${d.name}`}
+              onClick={() => (side === 'staged' ? unstage(inside) : stage(inside.filter((f) => f.unstaged !== 'U')))}
+              className="absolute top-1/2 right-1.5 hidden size-6 -translate-y-1/2 items-center justify-center rounded-md border-0 bg-hover text-ink group-hover:flex hover:bg-card"
+            >
+              {side === 'staged' ? <Minus size={14} /> : <Plus size={14} />}
+            </button>
+          </div>
+        )
+        if (!closed) walk(d, depth + 1)
+      }
+      for (const f of n.files) out.push(row(f, side, depth))
+    }
+    walk(buildTree(list), 0)
+    return out
+  }
+  const memoUnstaged = useMemo(() => (tree ? treeRows('unstaged', unstaged) : null), [tree, unstaged, picked, folded, busy, filtering]) // eslint-disable-line react-hooks/exhaustive-deps
+  const memoStaged = useMemo(() => (tree ? treeRows('staged', staged) : null), [tree, staged, picked, folded, busy, filtering]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const header = (label: string, n: number, total: number, actions: ReactNode) => (
+    <div className="sticky top-0 z-[1] flex flex-none items-center gap-1.5 border-b border-line-soft bg-panel/60 px-2.5 py-1.5 backdrop-blur">
+      <span className="flex flex-1 items-center gap-1.5 text-[11.5px] font-semibold tracking-wide text-muted uppercase">
+        {label}
+        <Count n={n} />
+        {filtering && n !== total && <span className="font-normal tracking-normal normal-case">de {total}</span>}
       </span>
       {actions}
     </div>
   )
 
+  const unstagedActions =
+    unstaged.length > 0 && (
+      <>
+        {patchBtn('unstaged')}
+        <IconButton
+          tone="ghost"
+          className="size-6! text-danger! hover:bg-danger-bg!"
+          disabled={busy}
+          label={filtering ? `Descartar los ${unstaged.length} filtrados…` : 'Descartar todos los cambios…'}
+          onClick={() => void discard(unstaged)}
+        >
+          <Undo2 size={13} />
+        </IconButton>
+        <Button size="sm" disabled={busy} title="Preparar (S)" onClick={() => stage(unstaged)}>
+          <Plus size={13} aria-hidden /> {filtering ? 'Preparar filtrados' : 'Preparar todo'}
+        </Button>
+      </>
+    )
+  const stagedActions =
+    staged.length > 0 && (
+      <>
+        {patchBtn('staged')}
+        <Button size="sm" disabled={busy} title="Quitar de preparados (U)" onClick={() => unstage(staged)}>
+          <Minus size={13} aria-hidden /> {filtering ? 'Quitar filtrados' : 'Quitar todo'}
+        </Button>
+      </>
+    )
+  const emptyUnstaged = <div className="px-2.5 py-2 text-[12px] text-muted">{filtering ? 'Ninguno coincide.' : 'Sin cambios sin preparar'}</div>
+  const emptyStaged = (
+    <div className="px-2.5 py-2 text-[12px] text-muted">
+      {filtering ? 'Ninguno coincide.' : (
+        <>
+          Nada preparado. Prepara con <Kbd>S</Kbd>, + o doble clic; sin nada preparado el commit incluye todo.
+        </>
+      )}
+    </div>
+  )
+
+  // Al abrir Ignorados, las listas se pliegan y esa sección sube desde abajo hasta ocupar la columna.
+  const grow = (on: boolean) => ({ flexGrow: on ? 1 : 0, flexBasis: 0 })
+  const slide = 'transition-[flex-grow] duration-200 ease-out'
+
   return (
-    <div ref={box} className="flex flex-col">
-      {header(
-        'Preparados',
-        staged.length,
-        staged.length > 0 && (
-          <>
-            {patchBtn('staged')}
-            <Button size="sm" disabled={busy} onClick={() => unstage(staged)}>
-              Quitar todo
-            </Button>
-          </>
-        )
+    <div ref={box} className="flex min-h-0 flex-1 flex-col">
+      {top}
+      {(files.length > 6 || filtering) && !showIgnored && (
+        <div className="relative flex-none border-b border-line-soft px-2.5 py-1.5">
+          <Search size={13} className="pointer-events-none absolute top-1/2 left-[18px] -translate-y-1/2 text-muted" aria-hidden />
+          <input
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setFilter('')}
+            placeholder={`Filtrar ${files.length} archivos…`}
+            aria-label="Filtrar archivos por ruta"
+            className="w-full rounded-md border border-line-strong bg-card py-1 pr-2 pl-7 text-[12px] outline-none focus:border-focus"
+          />
+        </div>
       )}
-      {staged.length === 0 && <div className="px-2.5 py-2 text-[12px] text-muted">Nada preparado. Prepara archivos con + o con la tecla S.</div>}
-      {staged.map((f) => (
-        <Row
-          key={`s:${f.path}`}
-          f={f}
-          side="staged"
-          busy={busy}
-          active={picked?.side === 'staged' && picked.path === f.path}
-          onPick={() => setPicked({ path: f.path, side: 'staged' })}
-          onToggle={() => unstage([f])}
-          onKey={onKey('staged', f)}
-          run={run}
-          onOpenFile={onOpenFile}
-        />
-      ))}
-      {header(
-        'Cambios',
-        unstaged.length,
-        unstaged.length > 0 && (
-          <>
-            {patchBtn('unstaged')}
-            <Button size="sm" variant="danger" disabled={busy} onClick={() => void discard(unstaged)}>
-              Descartar todo
-            </Button>
-            <Button size="sm" disabled={busy} onClick={() => stage(unstaged)}>
-              Preparar todo
-            </Button>
-          </>
-        )
+      {tree ? (
+        <>
+          <section aria-label="Sin preparar" className={`flex min-h-0 flex-col overflow-hidden ${slide}`} style={grow(!showIgnored)}>
+            {header('Sin preparar', unstaged.length, allUnstaged.length, unstagedActions)}
+            <div className="min-h-0 flex-1 overflow-y-auto py-1">{unstaged.length ? memoUnstaged : emptyUnstaged}</div>
+          </section>
+          <section aria-label="Preparados" className={`flex min-h-0 flex-col overflow-hidden border-t border-line ${slide}`} style={grow(!showIgnored)}>
+            {header('Preparados', staged.length, allStaged.length, stagedActions)}
+            <div className="min-h-0 flex-1 overflow-y-auto py-1">{staged.length ? memoStaged : emptyStaged}</div>
+          </section>
+        </>
+      ) : (
+        <div className={`min-h-0 overflow-y-auto ${slide}`} style={grow(!showIgnored)}>
+          {header('Preparados', staged.length, allStaged.length, stagedActions)}
+          {staged.length ? staged.map((f) => row(f, 'staged')) : emptyStaged}
+          {header('Cambios', unstaged.length, allUnstaged.length, unstagedActions)}
+          {unstaged.length ? unstaged.map((f) => row(f, 'unstaged')) : emptyUnstaged}
+        </div>
       )}
-      {unstaged.length === 0 && <div className="px-2.5 py-2 text-[12px] text-muted">Sin cambios sin preparar</div>}
-      {unstaged.map((f) => (
-        <Row
-          key={`u:${f.path}`}
-          f={f}
-          side="unstaged"
-          busy={busy}
-          active={picked?.side === 'unstaged' && picked.path === f.path}
-          onPick={() => setPicked({ path: f.path, side: 'unstaged' })}
-          onToggle={() => stage([f])}
-          onDiscard={f.unstaged === 'U' ? undefined : () => void discard([f])}
-          onKey={onKey('unstaged', f)}
-          run={run}
-          onOpenFile={onOpenFile}
-        />
-      ))}
-      <button
-        type="button"
-        aria-expanded={showIgnored}
-        onClick={() => setShowIgnored(!showIgnored)}
-        className="border-0 border-t border-line-soft bg-transparent px-2.5 py-1.5 text-left text-[12px] text-muted hover:text-ink"
-      >
-        {showIgnored ? '▾' : '▸'} Ignorados
-      </button>
-      {showIgnored && <Ignored p={p} />}
+      <section aria-label="Ignorados" className={`flex min-h-[31px] flex-col overflow-hidden border-t border-line ${slide}`} style={{ flexGrow: showIgnored ? 1 : 0, flexBasis: 'auto' }}>
+        <button
+          type="button"
+          aria-expanded={showIgnored}
+          onClick={() => setShowIgnored(!showIgnored)}
+          className="flex flex-none items-center gap-1.5 border-0 bg-transparent px-2.5 py-1.5 text-left text-[11.5px] font-semibold tracking-wide text-muted uppercase hover:text-ink"
+        >
+          {showIgnored ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          Ignorados
+          <span className="ml-auto font-normal tracking-normal normal-case">{showIgnored ? 'volver a los cambios' : ''}</span>
+        </button>
+        {showIgnored && (
+          <div className="min-h-0 flex-1 overflow-y-auto border-t border-line-soft">
+            <Ignored p={p} />
+          </div>
+        )}
+      </section>
     </div>
   )
 }

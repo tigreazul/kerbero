@@ -7,6 +7,7 @@ import { useStore } from '../lib/store'
 import CommandsSettings from './CommandsSettings'
 import Heatmap, { type Activity } from './Heatmap'
 import { Button, SectionLabel, Segmented } from './ui'
+import { groupOptions } from '../lib/groups'
 
 const STATUS: { value: ProjectStatus; label: string }[] = [
   { value: 'activo', label: 'Activo' },
@@ -201,7 +202,7 @@ export default function InfoTab({ project: p }: { project: Project }) {
           <Button onClick={() => void openReadme()}>Abrir README</Button>
           {moving ? (
             <select
-              aria-label="Mover a grupo"
+              aria-label="Mover a entorno"
               autoFocus
               defaultValue={p.groupName}
               onBlur={() => setMoving(false)}
@@ -211,12 +212,15 @@ export default function InfoTab({ project: p }: { project: Project }) {
               }}
               className="rounded-lg border border-line-strong bg-card px-2.5 py-[7px] text-[12.5px] outline-none"
             >
-              {(catalog?.groups ?? []).map((g) => (
-                <option key={g.name}>{g.name}</option>
+              <option value="">Sin entorno</option>
+              {groupOptions(catalog?.groups ?? []).map((g) => (
+                <option key={g.name} value={g.name}>
+                  {g.label}
+                </option>
               ))}
             </select>
           ) : (
-            <Button onClick={() => setMoving(true)}>Mover de grupo</Button>
+            <Button onClick={() => setMoving(true)}>Mover de entorno</Button>
           )}
           <Button variant="danger" onClick={() => void remove()}>
             Quitar de la lista

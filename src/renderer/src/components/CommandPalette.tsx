@@ -6,6 +6,7 @@ import { errText, rpc } from '../lib/api'
 import { runCustomCommand, useCommandList } from '../lib/commands'
 import { useCatalog } from '../lib/queries'
 import { useStore, type GitIntent, type GitView, type Tab } from '../lib/store'
+import { SETTINGS_SECTIONS } from './SettingsView'
 
 const IS_MAC = /Mac/i.test(navigator.userAgent)
 
@@ -224,10 +225,17 @@ function PaletteBody({ onClose }: { onClose: (restore: boolean) => void }) {
         })
     }
     out.push(
-      { id: 'g:add', group: 'Acciones', label: 'Agregar proyecto', run: () => st.set({ adding: true }) },
+      { id: 'g:env', group: 'Acciones', label: 'Nuevo entorno', run: () => st.set({ adding: 'entorno' }) },
+      { id: 'g:add', group: 'Acciones', label: 'Agregar proyecto', run: () => st.set({ adding: 'proyecto' }) },
       { id: 'g:search', group: 'Acciones', label: 'Buscar en todos los proyectos', run: () => st.set({ rail: 'buscar' }) },
       { id: 'g:changes', group: 'Acciones', label: 'Estado git de todos los proyectos', run: () => st.set({ rail: 'cambios' }) },
-      { id: 'g:settings', group: 'Acciones', label: 'Ajustes', run: () => st.set({ rail: 'ajustes' }) },
+      { id: 'g:settings', group: 'Acciones', label: 'Ajustes', run: () => st.set({ settings: 'general' }) },
+      ...SETTINGS_SECTIONS.filter((x) => x.id !== 'general').map((x) => ({
+        id: `g:settings:${x.id}`,
+        group: 'Acciones',
+        label: `Ajustes: ${x.label}`,
+        run: () => st.set({ settings: x.id })
+      })),
       {
         id: 'g:sidebar',
         group: 'Acciones',

@@ -7,6 +7,7 @@ import { useStore } from '../lib/store'
 import { openProjectIn } from '../lib/editors'
 import { queryClient } from '../lib/qc'
 import { Button, Segmented } from './ui'
+import { groupOptions } from '../lib/groups'
 
 type Kind = 'grep' | 'commits'
 type CommitMode = 'message' | 'author' | 'pickaxe'
@@ -427,9 +428,9 @@ export default function SearchView() {
               </label>
               {scope === 'group' && (
                 <select aria-label="Grupo" value={group} onChange={(e) => setGroup(e.target.value)} className={field}>
-                  {groups.map((g) => (
+                  {groupOptions(groups).map((g) => (
                     <option key={g.name} value={g.name}>
-                      {g.name}
+                      {g.label}
                     </option>
                   ))}
                 </select>
