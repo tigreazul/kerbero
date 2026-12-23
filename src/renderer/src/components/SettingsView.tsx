@@ -21,7 +21,7 @@ import { runInTerminal } from '../lib/terminals'
 import CommandsSettings from './CommandsSettings'
 import GitSettings from './GitSettings'
 import Modal from './Modal'
-import { DIFF_COLORS } from '../lib/theme'
+import { DIFF_COLORS, THEMES } from '../lib/theme'
 import { Button, SectionLabel, Segmented } from './ui'
 
 /** Secciones del diálogo, en el orden de la barra lateral (también las usa la paleta de comandos). */
@@ -158,14 +158,10 @@ function AppearanceSettings() {
     <section>
       <SectionLabel>Tema</SectionLabel>
       <Segmented
-        className="max-w-[340px]"
+        className="max-w-[460px]"
         value={theme}
         onChange={(t) => set({ theme: t })}
-        options={[
-          { value: 'system', label: 'Sistema' },
-          { value: 'light', label: 'Claro' },
-          { value: 'dark', label: 'Oscuro' }
-        ]}
+        options={THEMES}
       />
       <div className="mt-5 mb-2 text-[12.5px] font-medium text-muted">Colores del diff</div>
       <div role="radiogroup" aria-label="Colores del diff" className="grid grid-cols-2 gap-2.5 md:grid-cols-4">

@@ -14,6 +14,9 @@ const engineBin = (): string =>
     ? join(process.resourcesPath, 'bin', 'kerbero-engine')
     : join(app.getAppPath(), 'engine', 'target', 'debug', 'kerbero-engine')
 
+/** Fondo de la ventana por tema (igual a --color-surface en index.css). */
+const VARIANT_BG: Record<string, string> = { grafito: '#27282c', pizarra: '#232732' }
+
 function createWindow(): void {
   win = new BrowserWindow({
     width: 1320,
@@ -146,9 +149,9 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('host:setTheme', (_e, t: unknown) => {
-    if (t === 'system' || t === 'light' || t === 'dark') {
-      nativeTheme.themeSource = t
-      win?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0f1318' : '#ffffff')
+    if (t === 'system' || t === 'light' || t === 'dark' || t === 'grafito' || t === 'pizarra') {
+      nativeTheme.themeSource = t === 'grafito' || t === 'pizarra' ? 'dark' : t
+      win?.setBackgroundColor(VARIANT_BG[t] ?? (nativeTheme.shouldUseDarkColors ? '#0f1318' : '#ffffff'))
     }
   })
 

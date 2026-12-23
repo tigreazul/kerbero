@@ -1,4 +1,15 @@
-export type Theme = 'system' | 'light' | 'dark'
+import type { Theme } from '@shared/types'
+
+export type { Theme }
+
+export const THEMES: { value: Theme; label: string }[] = [
+  { value: 'system', label: 'Sistema' },
+  { value: 'light', label: 'Claro' },
+  { value: 'dark', label: 'Oscuro' },
+  { value: 'grafito', label: 'Grafito' },
+  { value: 'pizarra', label: 'Pizarra' }
+]
+
 /** Paleta de colores del diff (ver index.css). */
 export type DiffColors = 'suave' | 'intenso' | 'azul' | 'contraste'
 
@@ -27,8 +38,12 @@ const media = window.matchMedia('(prefers-color-scheme: dark)')
 
 /** Aplica el tema al documento y lo comunica al host (diálogos nativos y fondo de ventana). */
 export function applyTheme(theme: Theme): void {
-  const dark = theme === 'dark' || (theme === 'system' && media.matches)
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  const variant = theme === 'grafito' || theme === 'pizarra' ? theme : null
+  const dark = variant !== null || theme === 'dark' || (theme === 'system' && media.matches)
+  const { dataset } = document.documentElement
+  dataset.theme = dark ? 'dark' : 'light'
+  if (variant) dataset.variant = variant
+  else delete dataset.variant
   void window.kerbero.setTheme?.(theme)
 }
 
@@ -36,7 +51,7 @@ export function applyTheme(theme: Theme): void {
 export function storedTheme(): Theme {
   try {
     const t = JSON.parse(localStorage.getItem('kerbero-ui') ?? '{}')?.state?.theme
-    return t === 'light' || t === 'dark' ? t : 'system'
+    return THEMES.some((x) => x.value === t) ? t : 'system'
   } catch {
     return 'system'
   }

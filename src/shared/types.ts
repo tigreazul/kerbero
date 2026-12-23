@@ -213,6 +213,9 @@ export interface ConfirmOptions {
   danger?: boolean
 }
 
+/** 'grafito' y 'pizarra' son variantes del tema oscuro. */
+export type Theme = 'system' | 'light' | 'dark' | 'grafito' | 'pizarra'
+
 export interface KerberoApi {
   rpc(method: string, params?: unknown): Promise<{ ok: true; result: any } | { ok: false; error: string }>
   onEvent(cb: (e: EngineEvent) => void): () => void
@@ -223,7 +226,7 @@ export interface KerberoApi {
   openPath(path: string): Promise<void>
   openInEditor(path: string): Promise<string | null>
   confirm(opts: ConfirmOptions): Promise<boolean>
-  setTheme?(theme: 'system' | 'light' | 'dark'): Promise<void>
+  setTheme?(theme: Theme): Promise<void>
   /** Editores externos instalados (lista blanca). */
   listEditors(): Promise<EditorInfo[]>
   /** Abre la carpeta del proyecto, o un archivo (en una línea) en el editor; devuelve el error o null. */

@@ -6,6 +6,7 @@ import { errText, rpc } from '../lib/api'
 import { runCustomCommand, useCommandList } from '../lib/commands'
 import { useCatalog } from '../lib/queries'
 import { useStore, type GitIntent, type GitView, type Tab } from '../lib/store'
+import { THEMES } from '../lib/theme'
 import { SETTINGS_SECTIONS } from './SettingsView'
 
 const IS_MAC = /Mac/i.test(navigator.userAgent)
@@ -243,10 +244,10 @@ function PaletteBody({ onClose }: { onClose: (restore: boolean) => void }) {
         shortcut: IS_MAC ? '⌘B' : undefined,
         run: () => st.set({ sidebarCollapsed: !useStore.getState().sidebarCollapsed })
       },
-      ...(['light', 'dark', 'system'] as const).map((t) => ({
+      ...THEMES.map(({ value: t, label }) => ({
         id: `g:theme:${t}`,
         group: 'Acciones',
-        label: `Tema: ${t === 'light' ? 'claro' : t === 'dark' ? 'oscuro' : 'del sistema'}`,
+        label: `Tema: ${label.toLowerCase()}`,
         hint: theme === t ? 'actual' : undefined,
         run: () => st.set({ theme: t })
       }))

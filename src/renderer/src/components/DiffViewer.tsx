@@ -492,10 +492,10 @@ const HunkRow = memo(function HunkRow({
   onHunk: (op: Op) => void
 }) {
   return (
-    <div data-row={idx} data-hunk className="col-span-full flex scroll-mt-10 items-center gap-2 border-y border-line-soft bg-panel">
+    <div data-row={idx} data-hunk className="col-span-full flex scroll-mt-10 items-center gap-2 border-y border-line-soft bg-hunk">
       <div className="sticky left-0 min-w-0 truncate px-3 py-[3px] text-[11px] text-link">{hunk.header}</div>
       {actions && (
-        <div className="sticky right-0 ml-auto flex flex-none items-center gap-1 bg-panel px-2 py-[3px] font-sans">
+        <div className="sticky right-0 ml-auto flex flex-none items-center gap-1 bg-hunk px-2 py-[3px] font-sans">
           {!enabled ? (
             <span className="text-[11px] text-muted">Hunk incompleto (diff truncado)</span>
           ) : actions === 'stage' ? (
