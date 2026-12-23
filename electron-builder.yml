@@ -10,6 +10,7 @@ extraResources:
   - from: engine/target/release/kerbero-engine
     to: bin/kerbero-engine
 mac:
+  icon: build/icon.icns
   category: public.app-category.developer-tools
   target:
     - dir

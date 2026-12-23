@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { PanelLeft } from 'lucide-react'
 import { useEffect } from 'react'
 import type { Project } from '@shared/types'
+import { Logo } from './components/Logo'
 import AddDialog from './components/AddDialog'
 import GroupDialog from './components/GroupDialog'
 import ChangesView from './components/ChangesView'
@@ -180,6 +181,7 @@ export default function App() {
           <>
             <div className="drag h-12 flex-none border-b border-line-soft" />
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              <Logo className="mb-2" />
               <div className="text-[24px] font-medium tracking-tight">
                 {noRoots ? 'Centraliza tus proyectos' : 'Elige un proyecto'}
               </div>
