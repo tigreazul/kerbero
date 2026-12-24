@@ -1,0 +1,33 @@
+# Publica el instalador: sube `version` en package.json y empuja el tag v<versión>.
+name: Instalador
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: El tag coincide con package.json
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run dist -- --publish never
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Nombre fijo: la landing enlaza a releases/latest/download/Kerbero-arm64.dmg
+          cp release/Kerbero-*-arm64.dmg Kerbero-arm64.dmg
+          shasum -a 256 Kerbero-arm64.dmg > Kerbero-arm64.dmg.sha256
+          gh release create "$GITHUB_REF_NAME" Kerbero-arm64.dmg Kerbero-arm64.dmg.sha256 \
+            --title "Kerbero ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag

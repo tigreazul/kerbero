@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Kerbero: tus proyectos, su Git y su terminal en una ventana</title>
+<meta name="description" content="App para macOS que reúne tus proyectos locales: estado de Git, commits, ramas, terminal y agente de IA por proyecto.">
+<meta property="og:title" content="Kerbero para macOS">
+<meta property="og:description" content="Tus proyectos, su Git y su terminal en una ventana.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tigreazul.github.io/kerbero/">
+<meta property="og:image" content="https://tigreazul.github.io/kerbero/img/cambios-oscuro.png">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="inter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; font-display: swap; src: url(inter.woff2) format('woff2'); }
+:root {
+  color-scheme: light dark;
+  --ink: #1c1f24; --sub: #4b5360; --line: #d5d9df; --bg: #fff; --code: #eef0f3;
+  --btn: #1c1f24; --btn-ink: #fff; --btn-hover: #000; --link: #2563eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e9edf2; --sub: #a3aebb; --line: #2f3846; --bg: #0f1318; --code: #1b2129;
+    --btn: #eef2f6; --btn-ink: #0b0e12; --btn-hover: #fff; --link: #8ab6ff;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 Inter, -apple-system, sans-serif; }
+.w { width: min(1120px, 100% - 40px); margin-inline: auto; }
+a { color: var(--link); text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; border-radius: 4px; }
+h1, h2, h3 { letter-spacing: -.025em; line-height: 1.12; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.2rem, 5.4vw, 3.75rem); font-weight: 680; max-width: 17ch; }
+h2 { font-size: clamp(1.6rem, 3vw, 2.25rem); font-weight: 650; }
+h3 { font-size: 1.1rem; font-weight: 640; letter-spacing: -.01em; }
+p { margin: 0; color: var(--sub); max-width: 62ch; text-wrap: pretty; }
+img { display: block; max-width: 100%; height: auto; }
+
+header .w { display: flex; align-items: center; justify-content: space-between; padding-block: 20px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 1.2rem; letter-spacing: -.03em; color: var(--ink); }
+.brand svg { width: 28px; height: 28px; }
+nav { display: flex; gap: 22px; font-size: .95rem; }
+nav a { color: var(--sub); text-decoration: none; padding-block: 6px; }
+nav a:hover { color: var(--ink); text-decoration: underline; }
+
+.hero { padding-block: clamp(40px, 7vw, 84px) 0; }
+.hero p { font-size: 1.15rem; margin-top: 20px; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-top: 30px; }
+.btn { display: inline-block; background: var(--btn); color: var(--btn-ink); font-weight: 600; text-decoration: none; padding: 13px 22px; border-radius: 10px; }
+.btn:hover { background: var(--btn-hover); }
+.req { font-size: .92rem; color: var(--sub); }
+.shot { border: 1px solid var(--line); border-radius: 12px; }
+.hero .shot { margin-top: clamp(36px, 5vw, 60px); width: 100%; }
+
+section { padding-block: clamp(64px, 9vw, 112px) 0; }
+.feats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 34px 48px; margin-top: 36px; }
+.feats p { margin-top: 6px; font-size: 1rem; }
+
+.graph { background: #15171b; margin-top: clamp(64px, 9vw, 112px); padding-block: clamp(52px, 7vw, 88px); }
+.graph h2 { color: #ececef; } .graph p { color: #b6b8bf; margin-top: 14px; }
+.graph .shot { border-color: #383a40; margin-top: 36px; }
+
+.install { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 64px; align-items: start; }
+.install .icon { width: 128px; margin: 0 0 16px -13px; }
+.install .btn { margin-top: 22px; }
+ol { margin: 0; padding-left: 1.4em; } li { padding-left: .4em; } li + li { margin-top: 18px; } li::marker { font-weight: 640; }
+.note { margin-top: 26px; padding-top: 22px; border-top: 1px solid var(--line); }
+.note p { margin-top: 6px; font-size: 1rem; }
+code { font: .88em ui-monospace, Menlo, monospace; background: var(--code); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+footer { margin-top: clamp(64px, 9vw, 112px); border-top: 1px solid var(--line); padding-block: 26px; font-size: .92rem; }
+@media (max-width: 760px) { .install { grid-template-columns: 1fr; } nav { gap: 16px; } }
+</style>
+</head>
+<body>
+<header><div class="w">
+  <span class="brand"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path fill="var(--ink)" d="M8 6Q8 3 10.5 5L22 14H42L53.500 5Q56 3 56 6V46Q56 57 45 57H19Q8 57 8 46Z"/><path stroke="var(--bg)" stroke-width="5.500" stroke-linecap="round" stroke-linejoin="round" d="M20 27 28 34.500 20 42M35 42H45"/></svg>Kerbero</span>
+  <nav aria-label="Principal"><a href="#instalar">Instalar</a><a href="https://github.com/tigreazul/kerbero">GitHub</a></nav>
+</div></header>
+
+<main>
+  <div class="w hero">
+    <h1>Tus proyectos, su Git y su terminal en una ventana</h1>
+    <p>Kerbero reúne las carpetas donde trabajas y te muestra qué quedó sin commit, sin enviar o atrasado. Es una app para macOS que funciona en tu equipo y no te pide crear una cuenta.</p>
+    <div class="get">
+      <a class="btn" href="https://github.com/tigreazul/kerbero/releases/latest/download/Kerbero-arm64.dmg">Descargar para macOS</a>
+      <span class="req">Apple Silicon (M1 o posterior), macOS 13 o posterior. 132 MB.</span>
+    </div>
+    <picture>
+      <source srcset="img/cambios-oscuro.png" media="(prefers-color-scheme: dark)">
+      <img class="shot" src="img/cambios-claro.png" width="2200" height="1366" fetchpriority="high" alt="Kerbero con tres entornos en la barra lateral y el diff de un archivo TypeScript, con botones para preparar o descartar el hunk.">
+    </picture>
+  </div>
+
+  <section class="w">
+    <h2>Lo que haces cada día, sin cambiar de app</h2>
+    <div class="feats">
+      <div><h3>Todos los repos a la vista</h3><p>Agrupa proyectos en entornos y haz fetch, pull o push de varios a la vez.</p></div>
+      <div><h3>Commits precisos</h3><p>Prepara archivos, hunks o líneas sueltas. Si quieres, la IA propone el mensaje.</p></div>
+      <div><h3>Conflictos en tres paneles</h3><p>Compara ambas versiones y edita el resultado. Kerbero avisa de los conflictos antes del merge.</p></div>
+      <div><h3>Terminal por proyecto</h3><p>Cada terminal se abre en la carpeta correcta, junto al código que estás revisando.</p></div>
+      <div><h3>Agente con límites claros</h3><p>Usa Claude Code en modo de solo lectura o con permiso para editar. Tú eliges qué MCP y skills recibe en cada proyecto.</p></div>
+      <div><h3>Búsqueda en todo</h3><p>Encuentra código y commits en todos tus proyectos. Con ⌘K llegas a cualquier acción.</p></div>
+    </div>
+  </section>
+
+  <div class="graph"><div class="w">
+    <h2>El historial completo, rama por rama</h2>
+    <p>Mira qué está por enviar y qué falta traer. Desde el grafo haces cherry-pick, squash o rebase, y puedes deshacer la última acción.</p>
+    <img class="shot" src="img/grafo.png" width="2200" height="1366" loading="lazy" alt="Grafo de commits con ramas de búsqueda y caché, etiqueta v1.4.0 y un commit pendiente de enviar.">
+  </div></div>
+
+  <section class="w install" id="instalar">
+    <div>
+      <img class="icon" src="img/icono.png" width="256" height="256" loading="lazy" alt="">
+      <h2>Instalar Kerbero</h2>
+      <a class="btn" href="https://github.com/tigreazul/kerbero/releases/latest/download/Kerbero-arm64.dmg">Descargar .dmg</a>
+    </div>
+    <div>
+      <ol>
+        <li>Abre <code>Kerbero-arm64.dmg</code> y arrastra Kerbero a Aplicaciones.</li>
+        <li>Abre la app. macOS la bloqueará la primera vez, porque todavía no está notarizada por Apple.</li>
+        <li>Ve a Ajustes del Sistema, Privacidad y seguridad, y pulsa «Abrir igualmente».</li>
+      </ol>
+      <div class="note"><h3>Qué necesitas</h3><p>Git instalado. Para las funciones de IA, la CLI de Claude, Codex u Ollama; el agente usa la de Claude.</p></div>
+      <div class="note"><h3>Qué sale de tu equipo</h3><p>El catálogo se guarda en tu Mac. Solo sale lo que envías a tus remotos de Git, al proveedor de IA que elijas o a los servidores MCP que actives.</p></div>
+    </div>
+  </section>
+</main>
+
+<footer><div class="w"><a href="https://github.com/tigreazul/kerbero">Código en GitHub</a> · <a href="https://github.com/tigreazul/kerbero/releases">Todas las versiones</a></div></footer>
+</body>
+</html>
